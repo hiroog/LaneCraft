@@ -1,0 +1,80 @@
+// WinMM mono PCM. Four short buffers keep simultaneous impacts mixed.
+struct Format {
+    kind:u16, channels:u16, rate:u32, bytes:u32, align_bytes:u16, bits:u16, extra:u16,
+}
+struct Header {
+    data:*i16, bytes:u32, recorded:u32, user:u64, flags:u32, loops:u32, next:*u8, reserved:u64,
+}
+extern "C" fn waveOutOpen(out:*uptr,id:u32,fmt:*Format,cb:uptr,instance:uptr,flags:u32) -> u32;
+extern "C" fn waveOutPrepareHeader(dev:uptr,h:*Header,size:u32) -> u32;
+extern "C" fn waveOutWrite(dev:uptr,h:*Header,size:u32) -> u32;
+extern "C" fn waveOutReset(dev:uptr) -> u32;
+extern "C" fn waveOutUnprepareHeader(dev:uptr,h:*Header,size:u32) -> u32;
+extern "C" fn waveOutClose(dev:uptr) -> u32;
+struct Audio {
+    dev:uptr, queue:*Header, slot:i32, seed:i32, bass:f32, crack:f32, low:f32, phase:f32, muted:bool,
+}
+fn open_sound(a:*Audio,live:bool) -> void {
+    a.dev=0; a.bass=0.0; a.crack=0.0; a.low=0.0; a.phase=0.0; a.seed=317; a.slot=0; a.muted=false;
+    if !live { return; }
+    var fmt:Format=Format { kind:1,channels:1,rate:22050,bytes:44100,align_bytes:2,bits:16,extra:0 };
+    if waveOutOpen(&a.dev,4294967295,&fmt,0,0,0)!=0 { a.dev=0; return; }
+    a.queue=cast(calloc(4,sizeof(Header)),*Header);
+    var i:i32=0;
+    loop {
+        if i>=4 { break; }
+        a.queue[i].data=cast(calloc(441,2),*i16);
+        a.queue[i].bytes=882;
+        waveOutPrepareHeader(a.dev,&a.queue[i],cast(sizeof(Header),u32));
+        i+=1;
+    }
+}
+fn impact(a:*Audio,d:f32,power:f32) -> void {
+    if a.muted { return; }
+    let gain:f32=power/(1.0+d*0.045);
+    a.bass=limit(a.bass+gain,0.0,1.0);
+    a.crack=limit(a.crack+gain/(1.0+d*0.06),0.0,1.0);
+}
+fn synth(a:*Audio,pcm:*i16) -> void {
+    var k:i32=0;
+    loop {
+        if k>=441 { break; }
+        a.seed=a.seed*1664525+1013904223;
+        let n:f32=cast((a.seed>>15)&65535,f32)/32768.0-1.0;
+        a.low+=0.047*(n-a.low);
+        a.phase+=0.011+a.crack*0.024;
+        if a.phase>6.283185 { a.phase-=6.283185; }
+        let v:f32=a.bass*(a.low*2.3+sinf(a.phase)*0.32)+a.crack*n*0.65;
+        pcm[k]=cast(limit(v*15000.0,-26000.0,26000.0),i16);
+        a.bass*=0.99981; a.crack*=0.9989;
+        if a.bass<0.0001 { a.bass=0.0; }
+        if a.crack<0.0001 { a.crack=0.0; }
+        k+=1;
+    }
+}
+fn sound_frame(a:*Audio) -> void {
+    if a.dev==0 { return; }
+    var i:i32=0;
+    loop {
+        if i>=4 { break; }
+        let h:*Header=&a.queue[a.slot];
+        if (h.flags&16)!=0 { break; }
+        synth(a,h.data);
+        waveOutWrite(a.dev,h,cast(sizeof(Header),u32));
+        a.slot=(a.slot+1)%4;
+        i+=1;
+    }
+}
+fn close_sound(a:*Audio) -> void {
+    if a.dev==0 { return; }
+    waveOutReset(a.dev);
+    var i:i32=0;
+    loop {
+        if i>=4 { break; }
+        waveOutUnprepareHeader(a.dev,&a.queue[i],cast(sizeof(Header),u32));
+        free(cast(a.queue[i].data,*u8));
+        i+=1;
+    }
+    free(cast(a.queue,*u8));
+    waveOutClose(a.dev);
+}

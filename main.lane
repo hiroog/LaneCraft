@@ -1,0 +1,416 @@
+import "win.lane";
+import "rumble.lane";
+import "impact.lane";
+import "render.lane";
+import "tide.lane";
+import "ember.lane";
+extern "C" fn GetForegroundWindow() -> *u8;
+extern "C" fn Sleep(ms:u32) -> void;
+extern "C" fn SetCapture(hwnd:*u8) -> *u8;
+extern "C" fn ReleaseCapture() -> i32;
+struct align(64) PoolTask {
+    rend:*Scene,
+    quit_flag: *u32,
+}
+
+struct align(64) WorkerSlot {
+    go_ev: *u8,
+    done_ev: *u8,
+    task: *PoolTask,
+}
+
+fn pool_worker(arg: *u8) -> u32 {
+    let slot: *WorkerSlot = cast(arg, *WorkerSlot);
+    let pt: *PoolTask = slot.task;
+    loop {
+        WaitForSingleObject(slot.go_ev, 4294967295);
+        fence(acquire);
+        if atomic_load(pt.quit_flag, relaxed) != 0 {
+            SetEvent(slot.done_ev);
+            break;
+        }
+            render_worker_run(pt.rend);
+        fence(release);
+        SetEvent(slot.done_ev);
+    }
+    return 0;
+}
+
+fn dispatch_pool(
+    slots:*WorkerSlot,worker_count:u64,pt:*PoolTask,
+) -> void {
+    atomic_store(&pt.rend.row,0,relaxed);
+    fence(release);
+    var t: u64 = 0;
+    loop { if t >= worker_count { break; } SetEvent(slots[t].go_ev); t = t + 1; }
+        render_worker_run(pt.rend);
+    t = 0;
+    loop { if t >= worker_count { break; } WaitForSingleObject(slots[t].done_ev, 4294967295); t = t + 1; }
+}
+
+fn write_bgra_ppm(path: *const u8, fb: *const u32, width: u64, height: u64) -> void {
+    let fp: *u8 = fopen(path, "wb");
+    if cast(fp, uptr) == 0 { return; }
+    fprintf(fp, "P6\n%llu %llu\n255\n", width, height);
+    let n: u64 = width * height;
+    let rgb: *u8 = calloc(n,3);
+    var i: u64 = 0;
+    loop {
+        if i >= n { break; }
+        let p: u32 = fb[i];
+        rgb[i * 3]     = cast((p >> 16) & 255, u8);
+        rgb[i * 3 + 1] = cast((p >> 8) & 255, u8);
+        rgb[i * 3 + 2] = cast(p & 255, u8);
+        i = i + 1;
+    }
+    fwrite(rgb, 1, n * 3, fp);
+    fclose(fp);
+    free(rgb);
+}
+fn edit(s:*Scene,mat:i32) -> void {
+    if s.target<0 { return; }
+    let here:i32=index3(cast(s.x,i32),cast(s.y,i32),cast(s.z,i32));
+    if mat==0 {
+        if s.fuse[s.target]!=0 { s.fuse[s.target]=0; s.armed-=1; }
+        s.cells[s.target]=0; s.lava[s.target]=0;
+    }
+    else if s.place>=0 && here!=s.place { s.lava[s.place]=0;
+        if mat==9 {
+            if wet_cell(s,s.place) { s.cells[s.place]=2; }
+            else {
+                s.cells[s.place]=0; s.lava[s.place]=7;
+                if s.place/16384>s.hot { s.hot=s.place/16384; }
+            }
+        } else { s.cells[s.place]=cast(mat,u8); }
+        s.water[s.place]=0;
+        if mat==8 {
+            s.water[s.place]=8;
+            if s.place/16384>s.top { s.top=s.place/16384; }
+        } }
+    light(s);
+}
+fn axis(pos:i32,neg:i32) -> f32 {
+    return select(key_down(pos),1.0,0.0)-select(key_down(neg),1.0,0.0);
+}
+fn main(argc: i32, argv: **u8) -> i32 {
+    var freq: i64 = 1;
+    QueryPerformanceFrequency(&freq);
+    let inv_freq: f64 = 1.0 / cast(freq, f64);
+
+    let width: u64 = 640;
+    let height: u64 = 360;
+    let ncpus_raw: u32 = GetActiveProcessorCount(65535);
+    var threads: u64 = select(ncpus_raw > 1, cast(ncpus_raw, u64), 1);
+    if threads > 32 { threads = 32; }
+    let worker_count: u64 = threads - 1;
+    let bench_mode: bool = argc > 1;
+
+    var s:Scene;
+    var audio:Audio;
+    open_sound(&audio,!bench_mode);
+    s.audio=&audio;
+    s.shots=cast(calloc(16,sizeof(Shot)),*Shot);
+    s.bursts=cast(calloc(16,sizeof(Burst)),*Burst);
+    s.cursor=0; s.event_idx=0; s.total=0;
+    s.cells=calloc(1048576,1);
+    s.shade=calloc(1048576,1);
+    s.pixels=cast(calloc(width*height,4),*u32);
+    s.lava=calloc(1048576,1); s.front=calloc(1048576,1); s.fuse=calloc(1048576,1);
+    s.hot=0; s.armed=0;
+    s.water=calloc(1048576,1);
+    s.source=calloc(163840,1);
+    generate(s.cells);
+    ocean(&s);
+    light(&s);
+    var yaw:f32=0.0;
+    var pitch:f32= -0.483;
+    if !bench_mode || argc>2 { beach_demo(&s); pitch= -0.433; }
+    s.x=32.5; s.y=19.5; s.z=22.5;
+    var quit_flag:u32=0;
+    var pool_task:PoolTask=PoolTask { rend:&s, quit_flag:&quit_flag };
+    let null_c: *const u8 = cast(0, *const u8);
+    let null_p: *u8 = cast(0, *u8);
+    let null_u32: *u32 = cast(0, *u32);
+    var slots: [WorkerSlot; 32];
+    var thandles: [*u8; 32];
+    var t: u64 = 0;
+    loop {
+        if t >= worker_count { break; }
+        slots[t].go_ev = CreateEventA(null_c, 0, 0, null_c);
+        slots[t].done_ev = CreateEventA(null_c, 0, 0, null_c);
+        slots[t].task = &pool_task;
+        thandles[t] = CreateThread(null_c, 0, pool_worker, cast(&slots[t], *u8), 0, null_u32);
+        t = t + 1;
+    }
+
+    let hInst: *u8 = GetModuleHandleA(null_c);
+    let cls_name: *const u8 = "LaneCraftWnd";
+    var wc: WNDCLASSEXA = WNDCLASSEXA {
+        cbSize: cast(sizeof(WNDCLASSEXA), u32),
+        style: 35,
+        lpfnWndProc: wnd_proc,
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hInst,
+        hIcon: null_p,
+        hCursor: LoadCursorA(null_p, cast(32512, *const u8)),
+        hbrBackground: null_p,
+        lpszMenuName: null_c,
+        lpszClassName: cls_name,
+        hIconSm: null_p,
+    };
+    RegisterClassExA(&wc);
+
+    let style: u32 = 13565952;
+    var rect: RECT = RECT { left: 0, top: 0, right: 1152, bottom: 648 };
+    AdjustWindowRect(&rect, style, 0);
+    let hwnd: *u8 = CreateWindowExA(
+        0, cls_name, "LaneCraft | Tide",
+        style, 80, 60, rect.right - rect.left, rect.bottom - rect.top,
+        null_p, null_p, hInst, null_p,
+    );
+    if cast(hwnd, uptr) == 0 {
+        printf("Failed to create Win32 window!\n");
+        return 1;
+    }
+    if !bench_mode { ShowWindow(hwnd, 5); }
+    let hdc: *u8 = GetDC(hwnd);
+
+    var bmi: BITMAPINFOHEADER = BITMAPINFOHEADER {
+        biSize: 40,
+        biWidth: cast(width, i32),
+        biHeight: -cast(height, i32),
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: 0,
+        biSizeImage: 0,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+
+    var msg:MSG;
+    var size:RECT;
+    var title:[u8;256];
+    var selected:i32=4;
+    var dragging:bool=false;
+    var moved:bool=false;
+    var mx:i32=0;
+    var my:i32=0;
+    var prev:f64=now_sec(inv_freq);
+    var start:f64=prev;
+    var frames:i32=0;
+    var elapsed:f32=0.0;
+    var running:bool=true;
+    loop {
+        var action:i32= -1;
+        loop {
+            if PeekMessageA(&msg,null_p,0,0,1)==0 { break; }
+            if msg.message==18 { running=false; break; }
+            if msg.message==256 {
+                let key:i32=cast(msg.wParam,i32);
+                if key==27 { running=false; }
+                if key>=49 && key<=57 { selected=key-48; }
+                if key==48 { selected=10; }
+                if key==70 && (msg.lParam & 1073741824)==0 { action=12; }
+                if (msg.lParam & 1073741824)==0 {
+                    if key==84 { action=14; }
+                    if key==71 { action=13; }
+                    if key==77 { action=15; }
+                    if key==72 { action=16; }
+                    if key==86 { audio.muted=!audio.muted; audio.bass=0.0; audio.crack=0.0; }
+                }
+                if key==66 && (msg.lParam & 1073741824)==0 { action=11; }
+                if key==67 { s.x=32.5; s.y=19.5; s.z=22.5; yaw=0.0; pitch= -0.433; }
+                if key==82 { s.x=17.5; s.y=36.5; s.z=9.5; yaw=0.56; pitch= -0.17; }
+            }
+            let px:i32=cast(cast(msg.lParam & 65535,i16),i32);
+            let py:i32=cast(cast((msg.lParam>>16)&65535,i16),i32);
+            if msg.message==513 {
+                SetCapture(hwnd);
+                dragging=true; moved=false; mx=px; my=py;
+            }
+            if msg.message==512 && dragging {
+                let a:i32=px-mx;
+                let b:i32=py-my;
+                if moved || a*a+b*b>9 {
+                    yaw+=cast(a,f32)*0.004;
+                    pitch-=cast(b,f32)*0.004;
+                    mx=px; my=py; moved=true;
+                }
+            }
+            if msg.message==514 && dragging {
+                dragging=false; ReleaseCapture();
+                if !moved { action=0; }
+            }
+            if msg.message==533 { dragging=false; }
+            if msg.message==516 { action=selected; }
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+        if !running { break; }
+        let now:f64=now_sec(inv_freq);
+        let dt:f32=limit(cast(now-prev,f32),0.0,0.05);
+        prev=now;
+        let active:bool=cast(GetForegroundWindow(),uptr)==cast(hwnd,uptr);
+        if !bench_mode && !active {
+            Sleep(160);
+        }
+        if !bench_mode && active {
+            yaw+=axis(39,37)*dt*1.65;
+            pitch+=axis(38,40)*dt*1.4;
+            let speed:f32=dt*select(key_down(16),22.0,8.0);
+            let forward:f32=axis(87,83)*speed;
+            let side:f32=axis(68,65)*speed;
+            let nx:f32=limit(s.x+forward*sinf(yaw)+side*cosf(yaw),0.1,127.9);
+            let nz:f32=limit(s.z+forward*cosf(yaw)-side*sinf(yaw),0.1,127.9);
+            let ny:f32=limit(s.y+axis(69,81)*speed,1.1,63.9);
+            if s.cells[index3(cast(nx,i32),cast(ny,i32),cast(nz,i32))]==0 {
+                s.x=nx; s.y=ny; s.z=nz;
+            }
+        }
+        pitch=limit(pitch,-1.55,1.55);
+        s.sy=sinf(yaw); s.cy=cosf(yaw); s.sp=sinf(pitch); s.cp=cosf(pitch);
+        trace(&s,s.cp*s.sy,s.sp,s.cp*s.cy,true);
+        if argc==2 && frames==0 {
+            let cell:i32=s.place;
+            if cell<0 { return 2; }
+            edit(&s,4);
+            trace(&s,s.cp*s.sy,s.sp,s.cp*s.cy,true);
+            if s.target!=cell || s.cells[cell]!=4 { return 3; }
+            edit(&s,0);
+            if s.cells[cell]!=0 { return 4; }
+            printf("Place and break OK\n");
+            s.x=32.5; s.y=19.5; s.z=22.5; yaw=0.0; pitch= -0.483;
+            s.sy=0.0; s.cy=1.0; s.sp=sinf(pitch); s.cp=cosf(pitch);
+            trace(&s,0.0,s.sp,s.cp,true);
+            let beach:i32=s.target;
+            if beach<0 || s.cells[beach]!=3 { return 5; }
+            blast(&s);
+            let pit:i32=beach-5*16384;
+            if s.cells[pit]!=0 || s.water[pit]!=0 { return 6; }
+            var step:i32=0;
+            loop {
+                if step>=80 { break; }
+                flow(&s);
+                if step==12 { printf("Water at tick 12: %d\n",cast(s.water[pit],i32)); }
+                step+=1;
+            }
+            printf("Water at tick 80: %d\n",cast(s.water[pit],i32));
+            if s.water[pit]==0 { return 7; }
+            s.target=beach; s.place=beach+12*16384;
+            edit(&s,8);
+            flow(&s);
+            if s.water[beach+11*16384]==0 { return 8; }
+            s.target=s.place;
+            edit(&s,0);
+            flow(&s);
+            if s.water[s.target]!=0 { return 9; }
+            printf("Spring and gravity OK\n");
+            let result:i32=check_ember(&s);
+            if result!=0 { return result; }
+            s.total=0;
+            trace(&s,0.0,s.sp,s.cp,true);
+            start=now_sec(inv_freq);
+        }
+        if argc>2 && frames==0 {
+            if s.target<0 || s.cells[s.target]!=10 { return 17; }
+            var ticks:i32=0;
+            loop {
+                if ticks>=60 { break; }
+                flow(&s); magma(&s); ticks+=1;
+            }
+        }
+        if argc>3 && frames==0 {
+            field(&s);
+            trace(&s,s.cp*s.sy,s.sp,s.cp*s.cy,true);
+            launch(&s,false);
+            flight(&s,2.0);
+            var rounds:i32=0;
+            loop {
+                if rounds>=36 { break; }
+                countdown(&s);
+                if rounds==7 {
+                    dispatch_pool(&slots[0],worker_count,&pool_task);
+                    effects(&s,0.23);
+                    hud(&s,10);
+                    write_bgra_ppm("island.ppm",s.pixels,width,height);
+                }
+                rounds+=1;
+            }
+            printf("Coast salvo: %d blasts, %d pending\n",s.total,s.armed);
+            break;
+        }
+        if action>=0 {
+            if action==11 {
+                if s.target>=0 && (s.cells[s.target]==10 || s.cells[s.target]==13) { ignite(&s,s.target,20); }
+                else { blast(&s); }
+            } else if action==12 { ignite(&s,s.target,20); }
+            else if action==14 { field(&s); }
+            else if action==15 || action==16 { launch(&s,action==16); }
+            else { edit(&s,action); }
+            trace(&s,s.cp*s.sy,s.sp,s.cp*s.cy,true);
+        }
+        elapsed+=dt;
+        flight(&s,dt);
+        if elapsed>=0.05 { flow(&s); magma(&s); countdown(&s); elapsed-=0.05; }
+        dispatch_pool(&slots[0],worker_count,&pool_task);
+        effects(&s,dt);
+        sound_frame(&audio);
+        hud(&s,selected);
+        frames+=1;
+        if bench_mode {
+            if frames>=24 {
+                printf("Render: %.1f fps\n",24.0/(now_sec(inv_freq)-start));
+                write_bgra_ppm("island.ppm",s.pixels,width,height);
+                if argc>2 {
+                    ignite(&s,s.target,20);
+                    var test_tick:i32=0;
+                    loop {
+                        if test_tick>=45 { break; }
+                        flow(&s); magma(&s); countdown(&s);
+                        test_tick+=1;
+                    }
+                    if s.armed!=0 || s.cells[index3(38,terrain(38,40),40)]==10 { return 18; }
+                    printf("Beach chain OK\n");
+                    let checked:i32=check_impact(&s);
+                    if checked!=0 { return checked; }
+                }
+                break;
+            }
+            continue;
+        }
+        GetClientRect(hwnd,&size);
+        StretchDIBits(hdc,0,0,size.right,size.bottom,0,0,640,360,cast(s.pixels,*const u8),&bmi,0,13369376);
+        if now-start>=0.6 {
+            snprintf(&title[0],256,"LaneCraft   /   Impact     |     %.0f FPS     |     T 100 TNT   /   G Mega   /   F Ignite   /   M Missile   /   H Meteor   /   V Audio [%d]   /   %d blasts",cast(frames,f64)/(now-start),select(audio.muted || audio.dev==0,0,1),s.total);
+            SetWindowTextA(hwnd,&title[0]);
+            frames=0; start=now;
+        }
+        let spare:f64=0.00833-(now_sec(inv_freq)-now);
+        if spare>0.001 { Sleep(cast(spare*1000.0,u32)); }
+    }
+    atomic_store(&quit_flag, 1, release);
+    t = 0; loop { if t >= worker_count { break; } SetEvent(slots[t].go_ev); t = t + 1; }
+    t = 0; loop { if t >= worker_count { break; } WaitForSingleObject(thandles[t], 4294967295); CloseHandle(thandles[t]); CloseHandle(slots[t].go_ev); CloseHandle(slots[t].done_ev); t = t + 1; }
+
+    ReleaseDC(hwnd, hdc);
+    DestroyWindow(hwnd);
+    close_sound(&audio);
+    free(cast(s.shots,*u8)); free(cast(s.bursts,*u8));
+    free(s.lava); free(s.front); free(s.fuse);
+    free(s.water); free(s.source); free(s.cells); free(s.shade); free(cast(s.pixels,*u8));
+    return 0;
+}
+
+
+
+
+
+
+
+
+
+
+

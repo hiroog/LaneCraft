@@ -1,0 +1,154 @@
+import "world.lane";
+
+fn sky(dx:f32,dy:f32,dz:f32) -> i32 {
+    let h:f32=dy/sqrt(dx*dx+dy*dy+dz*dz);
+    var col:i32=blend(16770229,3639516,cast(limit(h*940.0,0.0,256.0),i32));
+    if h>0.06 {
+        let a:f32=dx/dy;
+        let b:f32=dz/dy;
+        if dx> -0.044*dz && dx<0.044*dz && h>0.079 && h<0.172 { return 16776674; }
+        let x:i32=cast(512.0+1.2*a,i32);
+        let z:i32=cast(512.0+1.4*b,i32);
+        if h>0.13 && h<0.24 && noise(x/4+z/2*127)>185 && noise(x+121*z)>48 {
+            col=blend(col,16775405,cast(limit(h*850.0,0.0,216.0),i32));
+        }
+    }
+    return col;
+}
+// Grid traversal. Picking uses the same ray as the crosshair.
+fn trace(s:*Scene,dx:f32,dy:f32,dz:f32,pick:bool) -> i32 {
+    var x:i32=cast(s.x,i32);
+    var y:i32=cast(s.y,i32);
+    var z:i32=cast(s.z,i32);
+    let ax:i32=select(dx<0.0,-1,1);
+    let ay:i32=select(dy<0.0,-1,1);
+    let az:i32=select(dz<0.0,-1,1);
+    let rx:f32=1.0/limit(dx*cast(ax,f32),0.000001,10.0);
+    let ry:f32=1.0/limit(dy*cast(ay,f32),0.000001,10.0);
+    let rz:f32=1.0/limit(dz*cast(az,f32),0.000001,10.0);
+    var tx:f32=(0.5+(cast(x,f32)+0.5-s.x)*cast(ax,f32))*rx;
+    var ty:f32=(0.5+(cast(y,f32)+0.5-s.y)*cast(ay,f32))*ry;
+    var tz:f32=(0.5+(cast(z,f32)+0.5-s.z)*cast(az,f32))*rz;
+    var t:f32=0.0;
+    var face:i32=0;
+    var wet:f32= -1.0;
+    var foam:i32=0;
+    if pick { s.target=-1; s.place=-1; }
+    loop {
+        let before:i32=index3(x,y,z);
+        if tx<ty && tx<tz { t=tx; tx+=rx; x+=ax; face=1; }
+        else if ty<tz { t=ty; ty+=ry; y+=ay; face=2; }
+        else { t=tz; tz+=rz; z+=az; face=3; }
+        if x<0 || z<0 || x>=128 || z>=128 || y>=64 || y<0 { break; }
+        let i:i32=index3(x,y,z);
+        var m:i32=cast(s.cells[i],i32);
+        if s.lava[i]!=0 { m=9; }
+        if !pick && wet<0.0 && (s.water[i]>0 || m==8) {
+            let level:f32=cast(y,f32)+cast(s.water[i],f32)*0.125;
+            var entry:f32=t;
+            if dy< -0.0001 && s.y+t*dy>level { entry=(level-s.y)/dy; }
+            if entry<=tx && entry<=tz && entry<=ty && (dy<0.0 || s.y+t*dy<=level) {
+                wet=entry;
+                let wx:i32=cast((s.x+entry*dx)*2.0,i32);
+                let wz:i32=cast((s.z+entry*dz)*6.0,i32);
+                foam=noise(wx+wz*347+s.tick/4);
+                if m==8 { foam=255; }
+                if face!=2 && entry==t { foam=select(foam>180,253,90); }
+            }
+        }
+        if m!=0 {
+            if pick { s.target=i; s.place=before; return 0; }
+            let u:i32=cast((s.x+t*dx)*8.0,i32);
+            let v:i32=cast((s.y+t*dy)*8.0,i32);
+            let w:i32=cast((s.z+t*dz)*8.0,i32);
+            let a:i32=select(face==1,w,u);
+            let b:i32=select(face==2,w,v);
+            if i==s.target && ((a&7)==0 || (a&7)==7 || (b&7)==0 || (b&7)==7) { return 16773802; }
+            if m==1 && face!=2 && (v&7)<6 { m=6; }
+            var k:i32=select(face==2,select(ay<0,256,134),select(face==1,select(ax>0,221,149),183));
+            k-=noise(a*117+b*701+i*3)%27;
+            if m==4 && face!=2 { k-=noise(a)%36; }
+            var col:i32=blend(2302009,palette(m),k);
+            if s.shade[before]!=0 { col=blend(col,2170956,111); }
+            if m==9 {
+                let pulse:i32=noise((a/2)*97+(b/2)*113+i+s.tick/9);
+                col=blend(15410948,16771897,select(pulse>215,226,pulse/2));
+                if face!=2 { col=blend(col,12657664,65); }
+            }
+            if m==10 || m==13 {
+                col=select((a&3)==0,10556707,15543592);
+                if face==2 { col=select((a&3)==1 && (b&3)==1,3418429,13709603); }
+                else if (b&7)==3 || (b&7)==4 { col=16770243; }
+                if m==13 { col=select((a&7)==(b&7) || (a&7)+(b&7)==7,16769066,9518316); }
+                if s.fuse[i]!=0 && (s.fuse[i]&2)!=0 { col=16777199; }
+            }
+            if wet>=0.0 {
+                let blue:i32=blend(2475971,1210279,cast(limit((t-wet)*30.0,0.0,236.0),i32));
+                col=blend(col,blue,cast(limit(136.0+(t-wet)*14.0,136.0,246.0),i32));
+                if foam>246 { col=blend(col,13434874,126); }
+                if m==8 { col=blend(col,6281215,168); }
+                t=wet;
+            }
+            return blend(col,12903918,cast(limit(t*t*0.014,0.0,202.0),i32));
+        }
+    }
+    if dy< -0.001 {
+        let d:f32=limit((10.0-s.y)/dy,0.0,300.0);
+        let a:i32=cast((s.x+d*dx)*2.0,i32);
+        let b:i32=cast((s.z+d*dz)*5.0,i32);
+        var c:i32=blend(2475971,1210279,236);
+        if noise(a+317*b)>247 { c=blend(c,13434874,95); }
+        return blend(c,12903918,cast(limit(d*d*0.014,0.0,246.0),i32));
+    }
+    return sky(dx,dy,dz);
+}
+fn render_worker_run(s:*Scene) -> void {
+    loop {
+        let row:u64=atomic_add(&s.row,1,relaxed);
+        if row>=360 { break; }
+        let v:f32=(180.0-cast(row,f32))/375.0;
+        let f:f32=s.cp-v*s.sp;
+        var x:i32=0;
+        loop {
+            if x>=640 { break; }
+            let u:f32=cast(x-320,f32)/375.0;
+            s.pixels[row*640+cast(x,u64)]=cast(trace(s,f*s.sy+u*s.cy,s.sp+v*s.cp,f*s.cy-u*s.sy,false),u32);
+            x+=1;
+        }
+    }
+}
+fn hud(s:*Scene,selected:i32) -> void {
+    var j:i32=0;
+    loop {
+        if j>=10 { break; }
+        var n:i32=0;
+        loop {
+            if n>=784 { break; }
+            let x:i32=n%28-14;
+            let y:i32=n/28-14;
+            let a:i32=select(x<0,-x,x);
+            let b:i32=select(y<0,-y,y);
+            var c:i32=1515577;
+            if j+1==selected && (a>=12 || b>=12) { c=16769409; }
+            if a<=9 && y>=a/2-9 && y<=10-a/2 {
+                c=blend(1513258,palette(j+1),select(y<1-a/2,256,select(x<0,199,145)));
+            }
+            if j==9 && a<=9 && (y==2 || y==3) { c=16770243; }
+            s.pixels[(342+y)*640+305+(j-4)*30+x]=cast(c,u32);
+            n+=1;
+        }
+        j+=1;
+    }
+    var d:i32= -5;
+    loop {
+        if d>5 { break; }
+        s.pixels[d+115520]=16777215;
+        s.pixels[(d+180)*640+320]=16777215;
+        d+=1;
+    }
+}
+
+
+
+
+

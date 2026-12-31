@@ -1,0 +1,207 @@
+// A 10 x 10 field spaced three cells apart. Follow terrain height.
+fn field(s:*Scene) -> void {
+    if s.target<0 { return; }
+    var ox:i32=s.target%128-12;
+    var oz:i32=(s.target/128)%128-12;
+    ox=select(ox<0,0,select(ox>100,100,ox));
+    oz=select(oz<0,0,select(oz>100,100,oz));
+    var n:i32=0;
+    loop {
+        if n>=100 { break; }
+        let x:i32=ox+(n%10)*3;
+        let z:i32=oz+(n/10)*3;
+        var i:i32=index3(x,63,z);
+        loop {
+            if i<163840 || s.cells[i]!=0 || s.lava[i]!=0 { break; }
+            i-=16384;
+        }
+        i+=16384;
+        if i<1048576 && i!=index3(cast(s.x,i32),cast(s.y,i32),cast(s.z,i32)) {
+            s.cells[i]=10; s.water[i]=0;
+        }
+        n+=1;
+    }
+    light(s);
+}
+fn launch(s:*Scene,meteor:bool) -> void {
+    if s.target<0 { return; }
+    let p:*Shot=&s.shots[s.cursor];
+    s.cursor=(s.cursor+1)%16;
+    p.goal=s.target;
+    p.x=s.x+0.65*s.cy; p.z=s.z-0.65*s.sy; p.y=s.y-0.6;
+    p.time=0.0; p.radius=10;
+    let dx:f32=cast(p.goal%128,f32)-s.x;
+    let dz:f32=cast((p.goal/128)%128,f32)-s.z;
+    let dy:f32=cast(p.goal/16384,f32)-s.y;
+    p.duration=0.3+sqrt(dx*dx+dy*dy+dz*dz)/64.0;
+    if meteor {
+        p.x=cast(p.goal%128,f32)-16.0;
+        p.z=cast((p.goal/128)%128,f32)+6.0;
+        p.y=cast(p.goal/16384,f32)+54.0;
+        p.duration=1.65; p.radius=24;
+    }
+}
+fn flight(s:*Scene,dt:f32) -> void {
+    var n:i32=0;
+    loop {
+        if n>=16 { break; }
+        let p:*Shot=&s.shots[n];
+        if p.radius>0 {
+            p.time+=dt;
+            if p.time>=p.duration {
+                let old:i32=s.target;
+                s.target=p.goal;
+                explode(s,p.radius);
+                s.target=old;
+                p.radius=0;
+                light(s);
+            }
+        }
+        n+=1;
+    }
+}
+// Project particles and rings in camera space and clip at the viewport.
+fn sprite(s:*Scene,x:f32,y:f32,z:f32,size:f32,color:i32,alpha:i32,style:i32) -> void {
+    let dx:f32=x-s.x;
+    let dy:f32=y-s.y;
+    let dz:f32=z-s.z;
+    let f:f32=dx*s.sy+dz*s.cy;
+    let depth:f32=f*s.cp+dy*s.sp;
+    if depth<0.65 { return; }
+    let u:i32=320+cast(375.0*(dx*s.cy-dz*s.sy)/depth,i32);
+    let v:i32=180-cast(375.0*(dy*s.cp-f*s.sp)/depth,i32);
+    let r:i32=cast(limit(375.0*size/depth,1.0,44.0),i32);
+    var j:i32= -r;
+    loop {
+        if j>r { break; }
+        var k:i32= -r;
+        loop {
+            if k>r { break; }
+            if u+k>=0 && u+k<640 && v+j>=0 && v+j<360 {
+                let d:i32=k*k+j*j;
+                if style==1 || d<=r*r {
+                    let i:i32=(v+j)*640+u+k;
+                    var a:i32=alpha;
+                    var c:i32=color;
+                    if style==0 { a=a*(r*r-d)/(r*r); }
+                    if style==1 && (j>0 || k>0) { c=blend(c,2302009,90); }
+                    s.pixels[i]=cast(blend(cast(s.pixels[i],i32),c,a),u32);
+                }
+            }
+            k+=1;
+        }
+        j+=1;
+    }
+}
+fn effects(s:*Scene,dt:f32) -> void {
+    var n:i32=0;
+    loop {
+        if n>=16 { break; }
+        let p:*Shot=&s.shots[n];
+        if p.radius>0 {
+            var j:i32=18;
+            loop {
+                if j<0 { break; }
+                let t:f32=limit((p.time-cast(j,f32)*0.014)/p.duration,0.0,1.0);
+                let h:f32=select(p.radius==24,t*t,t);
+                let x:f32=p.x+(cast(p.goal%128,f32)+0.5-p.x)*t;
+                let y:f32=p.y+(cast(p.goal/16384,f32)+0.5-p.y)*h;
+                let z:f32=p.z+(cast((p.goal/128)%128,f32)+0.5-p.z)*t;
+                let r:f32=select(p.radius==24,1.65,0.115);
+                sprite(s,x,y,z,r*(1.0+0.04*cast(j,f32)),select(j<5,16746276,7759476),210-j*10,0);
+                if j==0 { sprite(s,x,y,z,r*0.68,select(p.radius==24,16768885,15528179),256,1); }
+                j-=1;
+            }
+        }
+        let e:*Burst=&s.bursts[n];
+        if e.power>0.0 {
+            e.t+=dt;
+            let t:f32=e.t;
+            if t>1.65 { e.power=0.0; }
+            else {
+                var k:i32=0;
+                loop {
+                    if k>=60 { break; }
+                    let a:f32=cast(k,f32)*2.4;
+                    let r:f32=e.power*t*(2.0+cast(noise(k*79),f32)*0.04);
+                    let x:f32=cosf(a)*r;
+                    let z:f32=sinf(a)*r;
+                    if k<12 {
+                        sprite(s,e.x+x*0.34,e.y+5.0*t+cast(k%4,f32),e.z+z*0.34,e.power*(0.8+t*1.8),select(t<0.18,16756018,5261400),cast(196.0-t*116.0,i32),0);
+                    }
+                    if t<1.2 {
+                        let y:f32=e.y+t*(cast(noise(k*97),f32)*0.085-18.0*t);
+                        sprite(s,e.x+x,y,e.z+z,select(k%3==0,0.14,0.065)*e.power,select(k%3==0,9855294,16764754),cast(255.0-160.0*t,i32),1);
+                    }
+                    if t<0.43 {
+                        let ring:f32=t*25.0*e.power;
+                        let angle:f32=cast(k,f32)*0.10472;
+                        sprite(s,e.x+ring*cosf(angle),e.y+0.7,e.z+ring*sinf(angle),0.55*e.power,16770474,cast(190.0-440.0*t,i32),0);
+                    }
+                    k+=1;
+                }
+            }
+        }
+        n+=1;
+    }
+}
+
+fn check_impact(s:*Scene) -> i32 {
+    let start:i32=s.total;
+    s.target=index3(63,25,65);
+    field(s);
+    var count:i32=0;
+    var i:i32=0;
+    loop {
+        if i>=1048576 { break; }
+        if s.cells[i]==10 { count+=1; }
+        i+=1;
+    }
+    printf("Field: %d TNT\n",count);
+    if count<100 { return 21; }
+    s.target=index3(63,34,65);
+    launch(s,false);
+    flight(s,0.05);
+    if s.total!=start { return 22; }
+    flight(s,3.0);
+    if s.total!=start+1 { return 23; }
+    launch(s,true);
+    flight(s,2.0);
+    if s.total!=start+2 { return 24; }
+    i=0;
+    loop {
+        if i>=150 || s.armed==0 { break; }
+        countdown(s);
+        i+=1;
+    }
+    printf("Missile + meteor + chain: %d blasts, %d armed\n",s.total-start,s.armed);
+    if s.armed!=0 || s.total-start<100 { return 25; }
+    s.target=index3(100,40,100);
+    s.place=s.target+1;
+    edit(s,13);
+    s.target=s.place;
+    s.cells[s.target+16]=2;
+    ignite(s,s.target,1);
+    countdown(s);
+    if s.cells[s.target+16]!=0 { return 26; }
+    var pcm:[i16;441];
+    var a:Audio;
+    open_sound(&a,false);
+    impact(&a,70.0,1.0);
+    let far:f32=a.bass;
+    open_sound(&a,false);
+    impact(&a,5.0,1.0);
+    if a.bass<=far { return 27; }
+    synth(&a,&pcm[0]);
+    var peak:i32=0;
+    i=0;
+    loop {
+        if i>=441 { break; }
+        let v:i32=cast(pcm[i],i32);
+        if v>peak { peak=v; }
+        i+=1;
+    }
+    printf("Mega OK, audio peak %d\n",peak);
+    if peak<100 { return 28; }
+    return 0;
+}

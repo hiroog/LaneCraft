@@ -1,0 +1,146 @@
+// Lava advances a single cell per fourth water tick. Collect the next
+// front separately so scan direction cannot accelerate lateral flow.
+fn wet_cell(s:*Scene,i:i32) -> bool {
+    return s.water[i]!=0 || s.cells[i]==8;
+}
+fn cools(s:*Scene,i:i32) -> bool {
+    return wet_cell(s,i) || wet_cell(s,i-16384)
+        || (i<1032192 && wet_cell(s,i+16384))
+        || ((i&127)>0 && wet_cell(s,i-1)) || ((i&127)<127 && wet_cell(s,i+1))
+        || ((i&16383)>=128 && wet_cell(s,i-128)) || ((i&16383)<16256 && wet_cell(s,i+128));
+}
+fn pour(s:*Scene,i:i32,amount:u8) -> void {
+    if s.cells[i]==0 && s.lava[i]<amount && s.front[i]<amount { s.front[i]=amount; }
+}
+fn magma(s:*Scene) -> void {
+    if s.hot==0 { return; }
+    let end:i32=(s.hot+1)*16384;
+    var i:i32=16384;
+    var high:i32=0;
+    var changed:bool=false;
+    let spread:bool=(s.tick&3)==0;
+    loop {
+        if i>=end { break; }
+        let v:u8=s.lava[i];
+        if v!=0 {
+            if cools(s,i) {
+                s.cells[i]=2; s.water[i]=0; s.lava[i]=0;
+                changed=true;
+            } else {
+                if i/16384>high { high=i/16384; }
+                if spread {
+                    if i>=32768 && s.cells[i-16384]==0 {
+                        pour(s,i-16384,6);
+                    } else if v>1 {
+                        let d:u8=v-1;
+                        if (i&127)>0 { pour(s,i-1,d); }
+                        if (i&127)<127 { pour(s,i+1,d); }
+                        if (i&16383)>=128 { pour(s,i-128,d); }
+                        if (i&16383)<16256 { pour(s,i+128,d); }
+                    }
+                }
+            }
+        }
+        i+=1;
+    }
+    if spread {
+        i=16384;
+        loop {
+            if i>=end { break; }
+            if s.front[i]!=0 {
+                if s.cells[i]==0 {
+                    if cools(s,i) { s.cells[i]=2; s.water[i]=0; changed=true; }
+                    else { s.lava[i]=s.front[i]; }
+                }
+                s.front[i]=0;
+            }
+            i+=1;
+        }
+    }
+    s.hot=high;
+    if changed { light(s); }
+}
+fn ignite(s:*Scene,i:i32,delay:u8) -> void {
+    if i<0 || (s.cells[i]!=10 && s.cells[i]!=13) { return; }
+    if s.fuse[i]==0 { s.armed+=1; s.fuse[i]=delay; }
+    else if s.fuse[i]>delay { s.fuse[i]=delay; }
+}
+fn countdown(s:*Scene) -> void {
+    if s.armed==0 { return; }
+    let saved:i32=s.target;
+    let count:i32=s.total;
+    var i:i32=16384;
+    loop {
+        if i>=1048576 { break; }
+        if s.fuse[i]!=0 {
+            s.fuse[i]-=1;
+            if s.fuse[i]==0 {
+                s.armed-=1;
+                s.target=i;
+                explode(s,7);
+            }
+        }
+        i+=1;
+    }
+    if s.total!=count { light(s); }
+    s.target=saved;
+}
+fn check_ember(s:*Scene) -> i32 {
+    let a:i32=index3(50,55,50);
+    s.target=a-16384; s.place=a;
+    edit(s,9);
+    s.tick=1;
+    magma(s);
+    if s.lava[a-16384]!=0 { return 10; }
+    s.tick=4;
+    magma(s);
+    if s.lava[a-16384]!=6 || s.lava[a-32768]!=0 { return 11; }
+    s.cells[a-32768]=2;
+    s.tick=8;
+    magma(s);
+    if s.lava[a-16384+1]==0 { return 12; }
+    s.water[a-16384+2]=8;
+    magma(s);
+    if s.cells[a-16384+1]!=2 || s.lava[a-16384+1]!=0 { return 13; }
+    printf("Lava: delay, descent, spread and cooling OK\n");
+    let b:i32=index3(18,40,18);
+    s.place=b; edit(s,10);
+    s.place=b+5; edit(s,10);
+    s.place=b+10; edit(s,10);
+    ignite(s,b,20);
+    var n:i32=0;
+    loop {
+        if n>=19 { break; }
+        countdown(s);
+        n+=1;
+    }
+    if s.cells[b]!=10 || s.armed!=1 { return 14; }
+    countdown(s);
+    if s.cells[b]!=0 || s.fuse[b+5]==0 || s.fuse[b+10]!=0 { return 15; }
+    n=0;
+    loop {
+        if n>=20 { break; }
+        countdown(s);
+        n+=1;
+    }
+    if s.armed!=0 || s.cells[b+5]!=0 || s.cells[b+10]!=0 { return 16; }
+    printf("TNT: fuse and three chained blasts OK\n");
+    return 0;
+}
+
+// A short line on the beach lets players try ignition from the start.
+fn beach_demo(s:*Scene) -> void {
+    var x:i32=32;
+    loop {
+        if x>38 { break; }
+        let y:i32=terrain(x,40);
+        let i:i32=index3(x,y,40);
+        s.cells[i]=10;
+        x+=3;
+    }
+    s.hot=terrain(26,50);
+    s.lava[index3(26,s.hot,50)]=7;
+    light(s);
+}
+
+

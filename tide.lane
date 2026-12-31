@@ -1,0 +1,98 @@
+// Eight units per cell. Natural sea surface cells and placed springs refill.
+fn ocean(s:*Scene) -> void {
+    var i:i32=16384;
+    loop {
+        if i>=163840 { break; }
+        if s.cells[i]==0 {
+            s.water[i]=8;
+            if i>=147456 { s.source[i]=1; }
+        }
+        i+=1;
+    }
+    s.top=9;
+    s.tick=0;
+
+}
+fn share(w:*u8,i:i32,j:i32) -> void {
+    let a:i32=cast(w[i],i32);
+    let b:i32=cast(w[j],i32);
+    if a>b+1 {
+        let d:i32=(a-b)/2;
+        w[i]=cast(a-d,u8);
+        w[j]=cast(b+d,u8);
+    }
+}
+fn flow(s:*Scene) -> void {
+    s.tick+=1;
+    let end:i32=(s.top+1)*16384;
+    var i:i32=16384;
+    var high:i32=9;
+    loop {
+        if i>=end { break; }
+        if s.cells[i]==8 || (i<163840 && s.source[i]!=0 && s.cells[i]==0) { s.water[i]=8; }
+        if s.water[i]!=0 {
+            let below:i32=i-16384;
+            if below>=16384 && s.cells[below]==0 && s.water[below]<8 {
+                let room:u8=8-s.water[below];
+                let d:u8=select(room<s.water[i],room,s.water[i]);
+                s.water[below]+=d;
+                s.water[i]-=d;
+            }
+            if (s.cells[i]==8 || s.water[i]!=0) && i/16384>high { high=i/16384; }
+        }
+        i+=1;
+    }
+    // Reverse scan order on alternate ticks to reduce directional bias.
+    var n:i32=16384;
+    loop {
+        if n>=end { break; }
+        i=select((s.tick&1)==0,n,end-1-(n-16384));
+        if s.water[i]>1 {
+            let x:i32=i%128;
+            let z:i32=(i/128)%128;
+            if x>0 && s.cells[i-1]==0 { share(s.water,i,i-1); }
+            if x<127 && s.cells[i+1]==0 { share(s.water,i,i+1); }
+            if z>0 && s.cells[i-128]==0 { share(s.water,i,i-128); }
+            if z<127 && s.cells[i+128]==0 { share(s.water,i,i+128); }
+        }
+        n+=1;
+    }
+    s.top=high;
+}
+fn blast(s:*Scene) -> void {
+    explode(s,7);
+    light(s);
+}
+fn explode(s:*Scene,radius:i32) -> void {
+    if s.target<0 { return; }
+    let x:i32=s.target%128;
+    let z:i32=(s.target/128)%128;
+    let y:i32=s.target/16384;
+    var r:i32=radius;
+    if s.cells[s.target]==13 && r<18 { r=18; }
+    if s.fuse[s.target]!=0 { s.armed-=1; s.fuse[s.target]=0; }
+    let e:*Burst=&s.bursts[s.event_idx];
+    s.event_idx=(s.event_idx+1)%16;
+    s.total+=1;
+    e.x=cast(x,f32)+0.5; e.y=cast(y,f32)+0.5; e.z=cast(z,f32)+0.5;
+    e.t=0.0; e.power=cast(r,f32)/7.0;
+    let dx:f32=e.x-s.x; let dy:f32=e.y-s.y; let dz:f32=e.z-s.z;
+    impact(s.audio,sqrt(dx*dx+dy*dy+dz*dz),e.power);
+    let width:i32=2*r+1;
+    var n:i32=0;
+    loop {
+        if n>=width*width*width { break; }
+        let a:i32=n%width-r;
+        let b:i32=(n/width)%width-r;
+        let c:i32=n/(width*width)-r;
+        if a*a+b*b+c*c<=r*r-6+noise(n)%10 && x+a>=0 && x+a<128 && z+c>=0 && z+c<128 && y+b>0 && y+b<64 {
+            let i:i32=index3(x+a,y+b,z+c);
+            if (s.cells[i]==10 || s.cells[i]==13) && i!=s.target {
+                ignite(s,i,cast(5+noise(i)%5,u8));
+            } else { s.cells[i]=0; }
+            s.lava[i]=0;
+            s.water[i]=0;
+        }
+        n+=1;
+    }
+}
