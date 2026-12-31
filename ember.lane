@@ -50,7 +50,7 @@ fn magma(s:*Scene) -> void {
             if s.front[i]!=0 {
                 if s.cells[i]==0 {
                     if cools(s,i) { s.cells[i]=2; s.water[i]=0; changed=true; }
-                    else { s.lava[i]=s.front[i]; }
+                    else { s.dirty=true; s.lava[i]=s.front[i]; }
                 }
                 s.front[i]=0;
             }
@@ -142,5 +142,3 @@ fn beach_demo(s:*Scene) -> void {
     s.lava[index3(26,s.hot,50)]=7;
     light(s);
 }
-
-

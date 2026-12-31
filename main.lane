@@ -3,9 +3,12 @@ import "rumble.lane";
 import "impact.lane";
 import "festival.lane";
 import "render.lane";
+import "bloom.lane";
 import "tide.lane";
 import "ember.lane";
 extern "C" fn GetForegroundWindow() -> *u8;
+extern "C" fn timeBeginPeriod(ms:u32) -> u32;
+extern "C" fn timeEndPeriod(ms:u32) -> u32;
 extern "C" fn Sleep(ms:u32) -> void;
 extern "C" fn SetCapture(hwnd:*u8) -> *u8;
 extern "C" fn ReleaseCapture() -> i32;
@@ -40,13 +43,14 @@ fn pool_worker(arg: *u8) -> u32 {
 fn dispatch_pool(
     slots:*WorkerSlot,worker_count:u64,pt:*PoolTask,
 ) -> void {
+    let workers:u64=select(pt.rend.mode!=0 && worker_count>7,7,worker_count);
     atomic_store(&pt.rend.row,0,relaxed);
     fence(release);
     var t: u64 = 0;
-    loop { if t >= worker_count { break; } SetEvent(slots[t].go_ev); t = t + 1; }
+    loop { if t >= workers { break; } SetEvent(slots[t].go_ev); t = t + 1; }
         render_worker_run(pt.rend);
     t = 0;
-    loop { if t >= worker_count { break; } WaitForSingleObject(slots[t].done_ev, 4294967295); t = t + 1; }
+    loop { if t >= workers { break; } WaitForSingleObject(slots[t].done_ev, 4294967295); t = t + 1; }
 }
 
 fn write_bgra_ppm(path: *const u8, fb: *const u32, width: u64, height: u64) -> void {
@@ -98,8 +102,8 @@ fn main(argc: i32, argv: **u8) -> i32 {
     QueryPerformanceFrequency(&freq);
     let inv_freq: f64 = 1.0 / cast(freq, f64);
 
-    let width: u64 = 640;
-    let height: u64 = 360;
+    let width: u64 = 1920;
+    let height: u64 = 1080;
     let ncpus_raw: u32 = GetActiveProcessorCount(65535);
     var threads: u64 = select(ncpus_raw > 1, cast(ncpus_raw, u64), 1);
     if threads > 32 { threads = 32; }
@@ -107,7 +111,15 @@ fn main(argc: i32, argv: **u8) -> i32 {
     let bench_mode: bool = argc > 1;
 
     let preview:bool=argc==2 && argv[1][0]==45 && argv[1][1]==45 && argv[1][2]==102;
+    let pan:bool=preview && argv[1][3]==108;
     var s:Scene;
+    s.stars_by_row=cast(calloc(1080*1921,4),*i32);
+    s.halo=cast(calloc(129600,4),*i32);
+    s.temp=cast(calloc(129600,4),*i32);
+    s.reduced=false; s.adaptive=true; s.bloom_on=true;
+    s.background=cast(calloc(width*height,4),*u32);
+    s.mode=0; s.dirty=true;
+    s.last_x=0.0; s.last_y=0.0; s.last_z=0.0; s.last_yaw=0.0; s.last_pitch=0.0; s.last_night=false;
     s.shells=cast(calloc(24,sizeof(Shell)),*Shell);
     var slot:i32=0;
     loop { if slot>=24 { break; } s.shells[slot].age=5.0; slot+=1; }
@@ -134,7 +146,7 @@ fn main(argc: i32, argv: **u8) -> i32 {
     if !bench_mode || argc>2 { beach_demo(&s); pitch= -0.433; }
     s.x=32.5; s.y=19.5; s.z=22.5;
     if s.night {
-        s.x=32.5; s.y=15.0; s.z=40.5; yaw=3.141593; pitch=0.084;
+        s.x=32.5; s.y=15.0; s.z=38.5; yaw=3.141593; pitch=0.084;
         send_shell(&s,5,0.0,33.0);
     }
     var quit_flag:u32=0;
@@ -154,6 +166,7 @@ fn main(argc: i32, argv: **u8) -> i32 {
         t = t + 1;
     }
 
+    SetProcessDPIAware();
     let hInst: *u8 = GetModuleHandleA(null_c);
     let cls_name: *const u8 = "LaneCraftWnd";
     var wc: WNDCLASSEXA = WNDCLASSEXA {
@@ -173,11 +186,16 @@ fn main(argc: i32, argv: **u8) -> i32 {
     RegisterClassExA(&wc);
 
     let style: u32 = 13565952;
-    var rect: RECT = RECT { left: 0, top: 0, right: 1152, bottom: 648 };
+    let sw:i32=GetSystemMetrics(0);
+    let sh:i32=GetSystemMetrics(1);
+    let vw:i32=select(sw>=1600 && sh>=950,1440,select(sw>=1320 && sh>=840,1280,960));
+    var full:bool=false;
+    var saved_rect:RECT;
+    var rect: RECT = RECT { left: 0, top: 0, right: vw, bottom: vw*9/16 };
     AdjustWindowRect(&rect, style, 0);
     let hwnd: *u8 = CreateWindowExA(
-        0, cls_name, "LaneCraft | Tide",
-        style, 80, 60, rect.right - rect.left, rect.bottom - rect.top,
+        0, cls_name, "LaneCraft | HANABI 1080p",
+        style, (sw-vw)/2, (sh-vw*9/16)/3, rect.right - rect.left, rect.bottom - rect.top,
         null_p, null_p, hInst, null_p,
     );
     if cast(hwnd, uptr) == 0 {
@@ -186,6 +204,7 @@ fn main(argc: i32, argv: **u8) -> i32 {
     }
     if !bench_mode { ShowWindow(hwnd, 5); }
     let hdc: *u8 = GetDC(hwnd);
+    if !bench_mode { timeBeginPeriod(1); }
 
     var bmi: BITMAPINFOHEADER = BITMAPINFOHEADER {
         biSize: 40,
@@ -212,6 +231,8 @@ fn main(argc: i32, argv: **u8) -> i32 {
     var prev:f64=now_sec(inv_freq);
     var start:f64=prev;
     var frames:i32=0;
+    var measured:f64=0.0;
+    var slow:i32=0;
     var elapsed:f32=0.0;
     var running:bool=true;
     loop {
@@ -226,11 +247,24 @@ fn main(argc: i32, argv: **u8) -> i32 {
                 if key==48 { selected=10; }
                 if key==70 && (msg.lParam & 1073741824)==0 { action=12; }
                 if (msg.lParam & 1073741824)==0 {
+                    if key==122 {
+                        if !full {
+                            GetWindowRect(hwnd,&saved_rect);
+                            SetWindowLongA(hwnd,-16,-1879048192);
+                            SetWindowPos(hwnd,null_p,0,0,sw,sh,36);
+                        } else {
+                            SetWindowLongA(hwnd,-16,cast(style,i32)|268435456);
+                            SetWindowPos(hwnd,null_p,saved_rect.left,saved_rect.top,saved_rect.right-saved_rect.left,saved_rect.bottom-saved_rect.top,36);
+                        }
+                        full=!full;
+                    }
+                    if key==113 { s.adaptive=!s.adaptive; s.dirty=true; }
+                    if key==114 { s.bloom_on=!s.bloom_on; }
                     if key==78 { s.night=!s.night; }
                     if key==80 { s.auto_show=!s.auto_show; s.wait=0.0; }
                     if key==74 {
                         s.night=true;
-                        s.x=32.5; s.y=15.0; s.z=40.5; yaw=3.141593; pitch=0.084;
+                        s.x=32.5; s.y=15.0; s.z=38.5; yaw=3.141593; pitch=0.084;
                     }
                     if key==32 {
                         s.night=true;
@@ -299,6 +333,7 @@ fn main(argc: i32, argv: **u8) -> i32 {
                 s.x=nx; s.y=ny; s.z=nz;
             }
         }
+        if pan { yaw=3.141593+0.31*sinf(cast(frames,f32)*0.041); }
         pitch=limit(pitch,-1.55,1.55);
         s.sy=sinf(yaw); s.cy=cosf(yaw); s.sp=sinf(pitch); s.cp=cosf(pitch);
         trace(&s,s.cp*s.sy,s.sp,s.cp*s.cy,true);
@@ -381,6 +416,7 @@ fn main(argc: i32, argv: **u8) -> i32 {
             else { edit(&s,action); }
             trace(&s,s.cp*s.sy,s.sp,s.cp*s.cy,true);
         }
+        let begin_frame:f64=now_sec(inv_freq);
         if s.night {
             if preview {
                 var sub:i32=0;
@@ -394,16 +430,33 @@ fn main(argc: i32, argv: **u8) -> i32 {
         elapsed+=dt;
         flight(&s,dt);
         if elapsed>=0.05 { flow(&s); magma(&s); countdown(&s); elapsed-=0.05; }
+        let moved_camera:bool=s.x!=s.last_x || s.y!=s.last_y || s.z!=s.last_z || yaw!=s.last_yaw || pitch!=s.last_pitch;
+        s.reduced=s.adaptive && (moved_camera || s.armed!=0) && s.last_night==s.night;
+        s.mode=select(s.dirty || moved_camera || s.last_night!=s.night || s.armed!=0,0,1);
+        s.last_x=s.x; s.last_y=s.y; s.last_z=s.z; s.last_yaw=yaw; s.last_pitch=pitch; s.last_night=s.night;
         dispatch_pool(&slots[0],worker_count,&pool_task);
+        s.dirty=s.reduced;
         effects(&s,dt);
-        if s.night { festival_draw(&s); }
+        if s.night {
+            festival_draw(&s);
+            s.mode=2;
+            dispatch_pool(&slots[0],worker_count,&pool_task);
+            if s.bloom_on && !s.reduced {
+                s.mode=3; dispatch_pool(&slots[0],worker_count,&pool_task);
+                s.mode=4; dispatch_pool(&slots[0],worker_count,&pool_task);
+                s.mode=5; dispatch_pool(&slots[0],worker_count,&pool_task);
+            }
+        }
         sound_frame(&audio);
         if !s.night { hud(&s,selected); }
+        let cost:f64=now_sec(inv_freq)-begin_frame;
+        if bench_mode { measured+=cost; if cost>0.0166667 { slow+=1; } }
         frames+=1;
         if bench_mode {
-            if preview && frames==21 { write_bgra_ppm("hanabi.ppm",s.pixels,width,height); }
-            if preview && frames==202 { write_bgra_ppm("finale.ppm",s.pixels,width,height); }
+            if preview && !pan && frames==21 { write_bgra_ppm("hanabi.ppm",s.pixels,width,height); }
+            if preview && !pan && frames==202 { write_bgra_ppm("finale.ppm",s.pixels,width,height); }
             if preview && frames==255 {
+                printf("255 frames: %.2f ms, %.1f fps, %d over budget (no presentation)\n",1000.0*measured/255.0,255.0/measured,slow);
                 printf("Festival: %d shells, %d blasts\n",s.serial,s.total);
                 if s.serial<28 || s.total!=0 || audio.whistle<=0.0 || audio.fizz<=0.0 { return 31; }
                 break;
@@ -429,25 +482,38 @@ fn main(argc: i32, argv: **u8) -> i32 {
             continue;
         }
         GetClientRect(hwnd,&size);
-        StretchDIBits(hdc,0,0,size.right,size.bottom,0,0,640,360,cast(s.pixels,*const u8),&bmi,0,13369376);
+        let unit:i32=select(size.right/16<size.bottom/9,size.right/16,size.bottom/9);
+        let pad_x:i32=(size.right-unit*16)/2;
+        let pad_y:i32=(size.bottom-unit*9)/2;
+        if pad_x>0 || pad_y>0 {
+            PatBlt(hdc,0,0,size.right,pad_y,66);
+            PatBlt(hdc,0,pad_y+unit*9,size.right,pad_y+1,66);
+            PatBlt(hdc,0,0,pad_x,size.bottom,66);
+            PatBlt(hdc,pad_x+unit*16,0,pad_x+1,size.bottom,66);
+        }
+        StretchDIBits(hdc,pad_x,pad_y,unit*16,unit*9,0,0,1920,1080,cast(s.pixels,*const u8),&bmi,0,13369376);
         if now-start>=0.6 {
             if s.night {
-                snprintf(&title[0],256,"LaneCraft   /   HANABI     |   %.0f FPS   |   P Auto [%d]   /   K Color   /   Space Rainbow   /   L Willow   /   J View   /   C Beach   /   N Day   /   V Audio [%d]",cast(frames,f64)/(now-start),cast(s.auto_show,i32),select(audio.muted || audio.dev==0,0,1));
+                snprintf(&title[0],256,"LaneCraft   /   HANABI 1080p |   %.0f FPS   |   F11 Fullscreen | F2 Adaptive [%d] | F3 Bloom [%d] | P Auto [%d] | J View | C Beach | V Audio [%d]",cast(frames,f64)/(now-start),cast(s.adaptive,i32),cast(s.bloom_on,i32),cast(s.auto_show,i32),select(audio.muted || audio.dev==0,0,1));
             } else {
             snprintf(&title[0],256,"LaneCraft   /   N Night     |     %.0f FPS     |     T 100 TNT   /   G Mega   /   F Ignite   /   M Missile   /   H Meteor   /   V Audio [%d]   /   %d blasts",cast(frames,f64)/(now-start),select(audio.muted || audio.dev==0,0,1),s.total);
             }
             SetWindowTextA(hwnd,&title[0]);
             frames=0; start=now;
         }
-        let spare:f64=0.00833-(now_sec(inv_freq)-now);
+        let spare:f64=0.0125-(now_sec(inv_freq)-now);
         if spare>0.001 { Sleep(cast(spare*1000.0,u32)); }
     }
     atomic_store(&quit_flag, 1, release);
     t = 0; loop { if t >= worker_count { break; } SetEvent(slots[t].go_ev); t = t + 1; }
     t = 0; loop { if t >= worker_count { break; } WaitForSingleObject(thandles[t], 4294967295); CloseHandle(thandles[t]); CloseHandle(slots[t].go_ev); CloseHandle(slots[t].done_ev); t = t + 1; }
 
+    if !bench_mode { timeEndPeriod(1); }
     ReleaseDC(hwnd, hdc);
     DestroyWindow(hwnd);
+    free(cast(s.stars_by_row,*u8));
+    free(cast(s.halo,*u8)); free(cast(s.temp,*u8));
+    free(cast(s.background,*u8));
     free(cast(s.shells,*u8));
     close_sound(&audio);
     free(cast(s.shots,*u8)); free(cast(s.bursts,*u8));

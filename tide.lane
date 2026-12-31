@@ -13,10 +13,12 @@ fn ocean(s:*Scene) -> void {
     s.tick=0;
 
 }
-fn share(w:*u8,i:i32,j:i32) -> void {
+fn share(s:*Scene,i:i32,j:i32) -> void {
+    let w:*u8=s.water;
     let a:i32=cast(w[i],i32);
     let b:i32=cast(w[j],i32);
     if a>b+1 {
+        s.dirty=true;
         let d:i32=(a-b)/2;
         w[i]=cast(a-d,u8);
         w[j]=cast(b+d,u8);
@@ -29,12 +31,13 @@ fn flow(s:*Scene) -> void {
     var high:i32=9;
     loop {
         if i>=end { break; }
-        if s.cells[i]==8 || (i<163840 && s.source[i]!=0 && s.cells[i]==0) { s.water[i]=8; }
+        if s.cells[i]==8 || (i<163840 && s.source[i]!=0 && s.cells[i]==0) { if s.water[i]!=8 { s.dirty=true; } s.water[i]=8; }
         if s.water[i]!=0 {
             let below:i32=i-16384;
             if below>=16384 && s.cells[below]==0 && s.water[below]<8 {
                 let room:u8=8-s.water[below];
                 let d:u8=select(room<s.water[i],room,s.water[i]);
+                s.dirty=true;
                 s.water[below]+=d;
                 s.water[i]-=d;
             }
@@ -50,10 +53,10 @@ fn flow(s:*Scene) -> void {
         if s.water[i]>1 {
             let x:i32=i%128;
             let z:i32=(i/128)%128;
-            if x>0 && s.cells[i-1]==0 { share(s.water,i,i-1); }
-            if x<127 && s.cells[i+1]==0 { share(s.water,i,i+1); }
-            if z>0 && s.cells[i-128]==0 { share(s.water,i,i-128); }
-            if z<127 && s.cells[i+128]==0 { share(s.water,i,i+128); }
+            if x>0 && s.cells[i-1]==0 { share(s,i,i-1); }
+            if x<127 && s.cells[i+1]==0 { share(s,i,i+1); }
+            if z>0 && s.cells[i-128]==0 { share(s,i,i-128); }
+            if z<127 && s.cells[i+128]==0 { share(s,i,i+128); }
         }
         n+=1;
     }

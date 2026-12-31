@@ -1,0 +1,74 @@
+// Collect bright pixels into 4x4 tiles and blur in two separable passes.
+// These passes run after reflections, so light on the water blooms too.
+fn bright_tiles(s:*Scene,y:i32) -> void {
+    var x:i32=0;
+    loop {
+        if x>=480 { break; }
+        var r:i32=0; var g:i32=0; var b:i32=0;
+        var k:i32=0;
+        loop {
+            if k>=16 { break; }
+            let c:i32=cast(s.pixels[(y*4+k/4)*1920+x*4+k%4],i32);
+            let cr:i32=(c>>16)&255;
+            let cg:i32=(c>>8)&255;
+            let cb:i32=c&255;
+            if cr>115 || cg>115 || cb>140 {
+                r+=cr; g+=cg; b+=cb;
+            }
+            k+=1;
+        }
+        s.halo[y*480+x]=(select(r>2040,255,r/8)<<16)+(select(g>2040,255,g/8)<<8)+select(b>2040,255,b/8);
+        x+=1;
+    }
+}
+fn blur(src:*i32,i:i32,stride:i32) -> i32 {
+    var r:i32=0; var g:i32=0; var b:i32=0;
+    var j:i32= -5;
+    loop {
+        if j>5 { break; }
+        let c:i32=src[i+j*stride];
+        let w:i32=select(j<0,6+j,6-j);
+        r+=(c>>16)*w; g+=((c>>8)&255)*w; b+=(c&255)*w;
+        j+=1;
+    }
+    return ((r/36)<<16)+((g/36)<<8)+b/36;
+}
+fn add_halo(s:*Scene,y:i32) -> void {
+    var x:i32=5;
+    loop {
+        if x>=475 { break; }
+        let pos:i32=y*480+x;
+        let c:i32=blur(s.temp,pos,480);
+        if c!=0 {
+            var j:i32=0;
+            loop {
+                if j>=16 { break; }
+                let p:i32=(y*4+j/4)*1920+x*4+j%4;
+                let base:i32=cast(s.pixels[p],i32);
+                let r:i32=((base>>16)&255)+(c>>16);
+                let g:i32=((base>>8)&255)+((c>>8)&255);
+                let b:i32=(base&255)+(c&255);
+                let out:i32=(select(r>255,255,r)<<16)+(select(g>255,255,g)<<8)+select(b>255,255,b);
+                s.pixels[p]=cast(out,u32);
+                j+=1;
+            }
+        }
+        x+=1;
+    }
+}
+fn bloom_work(s:*Scene) -> void {
+    loop {
+        let y:i32=cast(atomic_add(&s.row,1,relaxed),i32);
+        if y>=270 { break; }
+        if s.mode==3 { bright_tiles(s,y); }
+        else if s.mode==4 {
+            var x:i32=5;
+            loop {
+                if x>=475 { break; }
+                let i:i32=y*480+x;
+                s.temp[i]=blur(s.halo,i,1);
+                x+=1;
+            }
+        } else if y>=5 && y<265 { add_halo(s,y); }
+    }
+}

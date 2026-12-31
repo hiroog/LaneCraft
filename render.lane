@@ -109,18 +109,56 @@ fn trace(s:*Scene,dx:f32,dy:f32,dz:f32,pick:bool) -> i32 {
     if s.night { return 16777216+stars(s,dx,dy,dz); }
     return sky(dx,dy,dz);
 }
+fn twinkle(s:*Scene,idx:u64) -> void {
+    let px:i32=cast(idx%1920,i32);
+    let py:i32=cast(idx/1920,i32);
+    let phase:f32=cast(noise(px/6+py/6*327),f32);
+    let amount:i32=cast(140.0+83.0*sinf(s.clock*2.5+phase),i32);
+    s.pixels[idx]=cast(16777216+blend(cast(s.pixels[idx],i32),14741247,amount),u32);
+}
 fn render_worker_run(s:*Scene) -> void {
+    if s.mode>=3 { bloom_work(s); return; }
+    if s.mode==2 { reflections(s); return; }
     loop {
         let row:u64=atomic_add(&s.row,1,relaxed);
-        if row>=360 { break; }
-        let v:f32=(180.0-cast(row,f32))/375.0;
+        if row>=1080 { break; }
+        if s.reduced && (row&1)!=0 { continue; }
+        let list:u64=row*1921;
+        if s.mode==1 {
+            var pos:u64=row*1920;
+            loop {
+                if pos>=(row+1)*1920 { break; }
+                let pixels:u32x16=load_unaligned(u32x16,ptr_add(s.background,pos));
+                store_unaligned(ptr_add(s.pixels,pos),pixels);
+                pos+=16;
+            }
+            var j:i32=0;
+            loop {
+                if j>=s.stars_by_row[list] { break; }
+                j+=1;
+                twinkle(s,cast(s.stars_by_row[list+cast(j,u64)],u64));
+            }
+            continue;
+        }
+        s.stars_by_row[list]=0;
+        let v:f32=(540.0-cast(row,f32))/1125.0;
         let f:f32=s.cp-v*s.sp;
         var x:i32=0;
         loop {
-            if x>=640 { break; }
-            let u:f32=cast(x-320,f32)/375.0;
-            s.pixels[row*640+cast(x,u64)]=cast(trace(s,f*s.sy+u*s.cy,s.sp+v*s.cp,f*s.cy-u*s.sy,false),u32);
-            x+=1;
+            if x>=1920 { break; }
+            let u:f32=cast(x-960,f32)/1125.0;
+            let idx:u64=row*1920+cast(x,u64);
+            let c:u32=cast(trace(s,f*s.sy+u*s.cy,s.sp+v*s.cp,f*s.cy-u*s.sy,false),u32);
+            s.pixels[idx]=c;
+            if (c>>24)==3 {
+                s.stars_by_row[list]+=1;
+                s.stars_by_row[list+cast(s.stars_by_row[list],u64)]=cast(idx,i32);
+                twinkle(s,idx);
+            }
+            if s.reduced {
+                s.pixels[idx+1]=s.pixels[idx]; s.pixels[idx+1920]=s.pixels[idx]; s.pixels[idx+1921]=s.pixels[idx];
+                x+=2;
+            } else { s.background[idx]=c; x+=1; }
         }
     }
 }
@@ -141,16 +179,21 @@ fn hud(s:*Scene,selected:i32) -> void {
                 c=blend(1513258,palette(j+1),select(y<1-a/2,256,select(x<0,199,145)));
             }
             if j==9 && a<=9 && (y==2 || y==3) { c=16770243; }
-            s.pixels[(342+y)*640+305+(j-4)*30+x]=cast(c,u32);
+            var sub:i32=0;
+            loop {
+                if sub>=9 { break; }
+                s.pixels[((342+y)*3+sub/3)*1920+(305+(j-4)*30+x)*3+sub%3]=cast(c,u32);
+                sub+=1;
+            }
             n+=1;
         }
         j+=1;
     }
-    var d:i32= -5;
+    var d:i32= -12;
     loop {
-        if d>5 { break; }
-        s.pixels[d+115520]=16777215;
-        s.pixels[(d+180)*640+320]=16777215;
+        if d>12 { break; }
+        s.pixels[d+1037760]=16777215;
+        s.pixels[(d+540)*1920+960]=16777215;
         d+=1;
     }
 }

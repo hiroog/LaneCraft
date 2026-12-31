@@ -68,19 +68,19 @@ fn sprite(s:*Scene,x:f32,y:f32,z:f32,size:f32,color:i32,alpha:i32,style:i32) -> 
     let f:f32=dx*s.sy+dz*s.cy;
     let depth:f32=f*s.cp+dy*s.sp;
     if depth<0.65 { return; }
-    let u:i32=320+cast(375.0*(dx*s.cy-dz*s.sy)/depth,i32);
-    let v:i32=180-cast(375.0*(dy*s.cp-f*s.sp)/depth,i32);
-    let r:i32=cast(limit(375.0*size/depth,1.0,44.0),i32);
+    let u:i32=960+cast(1125.0*(dx*s.cy-dz*s.sy)/depth,i32);
+    let v:i32=540-cast(1125.0*(dy*s.cp-f*s.sp)/depth,i32);
+    let r:i32=cast(limit(1125.0*size/depth,2.0,100.0),i32);
     var j:i32= -r;
     loop {
         if j>r { break; }
         var k:i32= -r;
         loop {
             if k>r { break; }
-            if u+k>=0 && u+k<640 && v+j>=0 && v+j<360 {
+            if u+k>=0 && u+k<1920 && v+j>=0 && v+j<1080 {
                 let d:i32=k*k+j*j;
                 if style==1 || d<=r*r {
-                    let i:i32=(v+j)*640+u+k;
+                    let i:i32=(v+j)*1920+u+k;
                     var a:i32=alpha;
                     var c:i32=color;
                     if style==0 { a=a*(r*r-d)/(r*r); }

@@ -6,6 +6,8 @@ extern "C" fn cosf(x:f32) -> f32;
 struct Shot { x:f32,y:f32,z:f32,time:f32,duration:f32,goal:i32,radius:i32, }
 struct Burst { x:f32,y:f32,z:f32,t:f32,power:f32, }
 struct Scene {
+    stars_by_row:*i32, halo:*i32, temp:*i32, adaptive:bool, bloom_on:bool, reduced:bool,
+    background:*u32, mode:i32, dirty:bool, last_x:f32, last_y:f32, last_z:f32, last_yaw:f32, last_pitch:f32, last_night:bool,
     shells:*Shell, serial:i32, clock:f32, night:bool, auto_show:bool, wait:f32, cue_idx:i32,
     audio:*Audio, shots:*Shot, bursts:*Burst, cursor:i32, event_idx:i32, total:i32,
     cells:*u8, shade:*u8, pixels:*u32,
@@ -86,6 +88,7 @@ fn generate(w:*u8) -> void {
 }
 // Diagonal sunlight, propagated from the top layer down into empty cells.
 fn light(s:*Scene) -> void {
+    s.dirty=true;
     var i:i32=1032191;
     loop {
         if i<0 { break; }

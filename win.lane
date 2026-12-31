@@ -1,3 +1,9 @@
+extern "C" fn GetWindowRect(hwnd:*u8,r:*RECT) -> i32;
+extern "C" fn SetWindowLongA(hwnd:*u8,index:i32,value:i32) -> i32;
+extern "C" fn SetWindowPos(hwnd:*u8,after:*u8,x:i32,y:i32,w:i32,h:i32,flags:u32) -> i32;
+extern "C" fn GetSystemMetrics(index:i32) -> i32;
+extern "C" fn SetProcessDPIAware() -> i32;
+extern "C" fn PatBlt(hdc:*u8,x:i32,y:i32,w:i32,h:i32,rop:u32) -> i32;
 struct WNDCLASSEXA {
     cbSize: u32,
     style: u32,
