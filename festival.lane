@@ -1,0 +1,203 @@
+// Harbour fireworks, in world coordinates. All shells are cosmetic.
+struct Shell { x:f32,y:f32,z:f32,age:f32,kind:i32,seed:i32, }
+fn tint(kind:i32) -> i32 {
+    if kind==0 { return 16724060; }
+    if kind==1 { return 4231167; }
+    if kind==2 { return 3276719; }
+    if kind==3 { return 16760118; }
+    if kind==4 { return 16749360; }
+    if kind==5 { return 13392639; }
+    return 16734922;
+}
+fn stars(s:*Scene,dx:f32,dy:f32,dz:f32) -> i32 {
+    let len:f32=1.0/sqrt(dx*dx+dy*dy+dz*dz);
+    let y:f32=dy*len;
+    let x:f32=dx*len;
+    let z:f32=dz*len;
+    var c:i32=blend(5781863,527915,cast(limit(y*930.0,0.0,256.0),i32));
+    let a:f32=x+0.542;
+    let b:f32=y-0.337;
+    let r:f32=a*a+b*b;
+    if z<0.0 && r<0.02 {
+        c=blend(c,8830975,cast(58.0/(1.0+r*440.0),i32));
+        if r<0.0013 && (a-0.015)*(a-0.015)+(b-0.009)*(b-0.009)>0.0011 { return 16774343; }
+    }
+    let id:i32=cast((x+1.0)*333.0,i32)+cast((y+1.0)*333.0,i32)*741+cast((z+1.0)*333.0,i32)*501337;
+    if noise(id)==7 {
+        c=blend(c,14741247,cast(140.0+83.0*sinf(s.clock*2.5+cast(id%413,f32)),i32));
+    }
+    return c;
+}
+fn send_shell(s:*Scene,kind:i32,offset:f32,alt:f32) -> void {
+    let p:*Shell=&s.shells[s.serial%24];
+    p.x=32.5-offset; p.y=alt; p.z= -34.0+cast(noise(s.serial*67)%10,f32);
+    p.kind=kind; p.age= -1.08; p.seed=s.serial*237;
+    s.serial+=1;
+    if !s.audio.muted { s.audio.whistle=0.95; }
+}
+fn cue(s:*Scene) -> void {
+    let k:i32=s.cue_idx;
+    let h:f32=cast(noise(k*151)%8,f32);
+    let side:f32=select((k&1)==0,1.0,-1.0);
+    if k<6 {
+        send_shell(s,k,side*(24.0+h),30.0+h);
+        s.wait=1.06;
+    } else if k<10 {
+        send_shell(s,k%4,-29.0+h,28.0+h);
+        send_shell(s,(k+2)%4,29.0-h,28.0+h);
+        s.wait=1.45;
+    } else if k==10 {
+        send_shell(s,4,0.0,36.0);
+        s.wait=2.3;
+    } else if k<19 {
+        send_shell(s,k%4,cast(k-15,f32)*9.0,26.0+h);
+        s.wait=0.24;
+    } else {
+        send_shell(s,5,0.0,33.0);
+        send_shell(s,4,-34.0,31.0);
+        send_shell(s,4,34.0,31.0);
+        s.wait=3.4;
+    }
+    s.cue_idx=(k+1)%20;
+}
+fn festival_step(s:*Scene,dt:f32) -> void {
+    s.clock+=dt;
+    if s.auto_show {
+        s.wait-=dt;
+        if s.wait<=0.0 { cue(s); }
+    }
+    var i:i32=0;
+    loop {
+        if i>=24 { break; }
+        let p:*Shell=&s.shells[i];
+        if p.age<4.0 {
+            let before:f32=p.age;
+            p.age+=dt;
+            if before<0.0 && p.age>=0.0 {
+                let x:f32=p.x-s.x;
+                let z:f32=p.z-s.z;
+                impact(s.audio,sqrt(x*x+z*z),select(p.kind==5,2.75,1.65));
+                if !s.audio.muted { s.audio.fizz=0.76; }
+            }
+        }
+        i+=1;
+    }
+}
+// Additive light in the sky. The top byte separates sky, land and water.
+fn glow(s:*Scene,x:i32,y:i32,col:i32,k:i32) -> void {
+    if x<0 || x>=640 || y<0 || y>=360 { return; }
+    let i:i32=y*640+x;
+    let c:i32=cast(s.pixels[i],i32);
+    if (c>>24)!=1 { return; }
+    let r:i32=((c>>16)&255)+(((col>>16)*k)>>8);
+    let g:i32=((c>>8)&255)+((((col>>8)&255)*k)>>8);
+    let b:i32=(c&255)+(((col&255)*k)>>8);
+    s.pixels[i]=cast(cast(16777216,i32)+(select(r>255,255,r)<<16)+(select(g>255,255,g)<<8)+select(b>255,255,b),u32);
+}
+fn star_point(s:*Scene,x:f32,y:f32,z:f32,col:i32,k:i32,bright:bool) -> void {
+    let f:f32=(x-s.x)*s.sy+(z-s.z)*s.cy;
+    let depth:f32=f*s.cp+(y-s.y)*s.sp;
+    if depth<0.5 { return; }
+    let u:i32=320+cast(375.0*((x-s.x)*s.cy-(z-s.z)*s.sy)/depth,i32);
+    let v:i32=180-cast(375.0*((y-s.y)*s.cp-f*s.sp)/depth,i32);
+    glow(s,u,v,col,k);
+    if bright {
+        var n:i32=0;
+        loop {
+            if n>=81 { break; }
+            let a:i32=n%9-4;
+            let b:i32=n/9-4;
+            glow(s,u+a,v+b,col,k/(2+a*a+b*b));
+            n+=1;
+        }
+        glow(s,u,v,16775630,k/2);
+    }
+}
+fn draw_shell(s:*Scene,p:*Shell) -> void {
+    let t:f32=p.age;
+    if t<0.0 {
+        var j:i32=0;
+        loop {
+            if j>=36 { break; }
+            let a:f32=limit(1.0+(t-cast(j,f32)*0.009)/1.08,0.0,1.0);
+            let x:f32=p.x+0.25*sinf(a*10.0)+cast(noise(j*129)-128,f32)*0.00012*cast(j,f32);
+            star_point(s,x,10.0+(p.y-10.0)*a*(1.42-0.42*a),p.z,16757835,245-j*6,j<3);
+            j+=1;
+        }
+        return;
+    }
+    let willow:bool=p.kind==4;
+    let rainbow:bool=p.kind==5;
+    let life:f32=select(willow,3.25,select(rainbow,2.4,1.95));
+    if t>=life { return; }
+    let count:i32=select(rainbow,245,select(willow,118,152));
+    var i:i32=0;
+    loop {
+        if i>=count { break; }
+        let a:f32=cast(i,f32)*2.399963+cast(p.seed%71,f32);
+        let vy:f32=cast(i,f32)*2.0/cast(count,f32)-1.0;
+        let flat:f32=sqrt(1.0-vy*vy);
+        let vx:f32=cosf(a)*flat;
+        let vz:f32=sinf(a)*flat;
+        let speed:f32=select(rainbow,30.0,21.0)*(0.8+cast(noise(i*421+p.seed),f32)*0.001);
+        var col:i32=tint(p.kind);
+        if rainbow { col=tint((i*7)/count); }
+        if i%7==0 && !rainbow { col=16771235; }
+        let fade:f32=limit((life-t)*1.25+cast(noise(i*643),f32)*0.002-0.42,0.0,1.0);
+        let tail:i32=select(willow,35,20);
+        var j:i32=0;
+        loop {
+            if j>=tail { break; }
+            let h:f32=t-cast(j,f32)*select(willow,0.021,0.015);
+            if h<0.0 { break; }
+            let r:f32=speed*h/(1.0+0.94*h);
+            let yy:f32=p.y+r*vy-select(willow,3.25,2.65)*h*h;
+            let k:i32=cast(fade*cast(select(j==0,cast(245,i32),147*(tail-j)/tail),f32),i32);
+            if yy>10.0 && k>0 {
+                star_point(s,p.x+r*vx,yy,p.z+r*vz,col,k,j==0);
+            }
+            j+=1;
+        }
+        i+=1;
+    }
+}
+fn festival_draw(s:*Scene) -> void {
+    var i:i32=0;
+    loop {
+        if i>=24 { break; }
+        draw_shell(s,&s.shells[i]);
+        i+=1;
+    }
+    // Mirror sky rays over the ocean plane and distort the highlights.
+    var y:i32=0;
+    loop {
+        if y>=360 { break; }
+        let v:f32=cast(180-y,f32)/375.0;
+        let dy:f32=s.sp+v*s.cp;
+        let f:f32=s.cp-v*s.sp;
+        let depth:f32=f*s.cp-dy*s.sp;
+        if dy<0.0 && depth>0.1 {
+            let line:i32=180+cast(375.0*(dy*s.cp+f*s.sp)/depth,i32);
+            let ripple:i32=cast(3.0*sinf(cast(y,f32)*1.7+s.clock*2.1),i32);
+            var x:i32=0;
+            loop {
+                if x>=640 { break; }
+                let pos:i32=y*640+x;
+                let base:i32=cast(s.pixels[pos],i32);
+                if (base>>24)==2 {
+                    let a:i32=noise(x/10+y*361+cast(s.clock*9.0,i32));
+                    let u:i32=320+cast(cast(x-320,f32)/depth,i32)+ripple+(a%7)-3;
+                    let b:i32=line+(a%11)-5;
+                    if u>=0 && u<640 && b>=0 && b<360 {
+                        let c:i32=cast(s.pixels[b*640+u],i32);
+                        if (c>>24)==1 {
+                            s.pixels[pos]=cast(blend(base,c,60+a/2),u32);
+                        }
+                    }
+                }
+                x+=1;
+            }
+        }
+        y+=1;
+    }
+}

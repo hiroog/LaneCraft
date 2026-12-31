@@ -6,6 +6,7 @@ extern "C" fn cosf(x:f32) -> f32;
 struct Shot { x:f32,y:f32,z:f32,time:f32,duration:f32,goal:i32,radius:i32, }
 struct Burst { x:f32,y:f32,z:f32,t:f32,power:f32, }
 struct Scene {
+    shells:*Shell, serial:i32, clock:f32, night:bool, auto_show:bool, wait:f32, cue_idx:i32,
     audio:*Audio, shots:*Shot, bursts:*Burst, cursor:i32, event_idx:i32, total:i32,
     cells:*u8, shade:*u8, pixels:*u32,
     x:f32, y:f32, z:f32, sy:f32, cy:f32, sp:f32, cp:f32,
@@ -113,6 +114,3 @@ fn blend(a:i32,b:i32,k:i32) -> i32 {
     return ((((a & 16711935)*t+(b & 16711935)*k)>>8)&16711935)
         | ((((a & 65280)*t+(b & 65280)*k)>>8)&65280);
 }
-
-
-

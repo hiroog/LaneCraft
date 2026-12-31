@@ -1,6 +1,7 @@
 import "win.lane";
 import "rumble.lane";
 import "impact.lane";
+import "festival.lane";
 import "render.lane";
 import "tide.lane";
 import "ember.lane";
@@ -105,7 +106,13 @@ fn main(argc: i32, argv: **u8) -> i32 {
     let worker_count: u64 = threads - 1;
     let bench_mode: bool = argc > 1;
 
+    let preview:bool=argc==2 && argv[1][0]==45 && argv[1][1]==45 && argv[1][2]==102;
     var s:Scene;
+    s.shells=cast(calloc(24,sizeof(Shell)),*Shell);
+    var slot:i32=0;
+    loop { if slot>=24 { break; } s.shells[slot].age=5.0; slot+=1; }
+    s.serial=0; s.clock=0.0; s.cue_idx=0; s.wait=1.3;
+    s.night=!bench_mode || preview; s.auto_show=s.night;
     var audio:Audio;
     open_sound(&audio,!bench_mode);
     s.audio=&audio;
@@ -126,6 +133,10 @@ fn main(argc: i32, argv: **u8) -> i32 {
     var pitch:f32= -0.483;
     if !bench_mode || argc>2 { beach_demo(&s); pitch= -0.433; }
     s.x=32.5; s.y=19.5; s.z=22.5;
+    if s.night {
+        s.x=32.5; s.y=15.0; s.z=40.5; yaw=3.141593; pitch=0.084;
+        send_shell(&s,5,0.0,33.0);
+    }
     var quit_flag:u32=0;
     var pool_task:PoolTask=PoolTask { rend:&s, quit_flag:&quit_flag };
     let null_c: *const u8 = cast(0, *const u8);
@@ -215,15 +226,33 @@ fn main(argc: i32, argv: **u8) -> i32 {
                 if key==48 { selected=10; }
                 if key==70 && (msg.lParam & 1073741824)==0 { action=12; }
                 if (msg.lParam & 1073741824)==0 {
+                    if key==78 { s.night=!s.night; }
+                    if key==80 { s.auto_show=!s.auto_show; s.wait=0.0; }
+                    if key==74 {
+                        s.night=true;
+                        s.x=32.5; s.y=15.0; s.z=40.5; yaw=3.141593; pitch=0.084;
+                    }
+                    if key==32 {
+                        s.night=true;
+                        send_shell(&s,5,0.0,33.0);
+                    }
+                    if key==75 {
+                        s.night=true;
+                        send_shell(&s,s.serial%4,cast(noise(s.serial*73)%39-19,f32),32.0);
+                    }
+                    if key==76 {
+                        s.night=true;
+                        send_shell(&s,4,0.0,36.0);
+                    }
                     if key==84 { action=14; }
                     if key==71 { action=13; }
                     if key==77 { action=15; }
                     if key==72 { action=16; }
-                    if key==86 { audio.muted=!audio.muted; audio.bass=0.0; audio.crack=0.0; }
+                    if key==86 { audio.muted=!audio.muted; audio.fizz=0.0; audio.whistle=0.0; audio.bass=0.0; audio.crack=0.0; }
                 }
                 if key==66 && (msg.lParam & 1073741824)==0 { action=11; }
-                if key==67 { s.x=32.5; s.y=19.5; s.z=22.5; yaw=0.0; pitch= -0.433; }
-                if key==82 { s.x=17.5; s.y=36.5; s.z=9.5; yaw=0.56; pitch= -0.17; }
+                if key==67 { s.night=false; s.x=32.5; s.y=19.5; s.z=22.5; yaw=0.0; pitch= -0.433; }
+                if key==82 { s.night=false; s.x=17.5; s.y=36.5; s.z=9.5; yaw=0.56; pitch= -0.17; }
             }
             let px:i32=cast(cast(msg.lParam & 65535,i16),i32);
             let py:i32=cast(cast((msg.lParam>>16)&65535,i16),i32);
@@ -273,7 +302,7 @@ fn main(argc: i32, argv: **u8) -> i32 {
         pitch=limit(pitch,-1.55,1.55);
         s.sy=sinf(yaw); s.cy=cosf(yaw); s.sp=sinf(pitch); s.cp=cosf(pitch);
         trace(&s,s.cp*s.sy,s.sp,s.cp*s.cy,true);
-        if argc==2 && frames==0 {
+        if argc==2 && !preview && frames==0 {
             let cell:i32=s.place;
             if cell<0 { return 2; }
             edit(&s,4);
@@ -352,16 +381,34 @@ fn main(argc: i32, argv: **u8) -> i32 {
             else { edit(&s,action); }
             trace(&s,s.cp*s.sy,s.sp,s.cp*s.cy,true);
         }
+        if s.night {
+            if preview {
+                var sub:i32=0;
+                loop {
+                    if sub>=8 { break; }
+                    festival_step(&s,0.0125);
+                    sub+=1;
+                }
+            } else { festival_step(&s,dt); }
+        }
         elapsed+=dt;
         flight(&s,dt);
         if elapsed>=0.05 { flow(&s); magma(&s); countdown(&s); elapsed-=0.05; }
         dispatch_pool(&slots[0],worker_count,&pool_task);
         effects(&s,dt);
+        if s.night { festival_draw(&s); }
         sound_frame(&audio);
-        hud(&s,selected);
+        if !s.night { hud(&s,selected); }
         frames+=1;
         if bench_mode {
-            if frames>=24 {
+            if preview && frames==21 { write_bgra_ppm("hanabi.ppm",s.pixels,width,height); }
+            if preview && frames==202 { write_bgra_ppm("finale.ppm",s.pixels,width,height); }
+            if preview && frames==255 {
+                printf("Festival: %d shells, %d blasts\n",s.serial,s.total);
+                if s.serial<28 || s.total!=0 || audio.whistle<=0.0 || audio.fizz<=0.0 { return 31; }
+                break;
+            }
+            if !preview && frames>=24 {
                 printf("Render: %.1f fps\n",24.0/(now_sec(inv_freq)-start));
                 write_bgra_ppm("island.ppm",s.pixels,width,height);
                 if argc>2 {
@@ -384,7 +431,11 @@ fn main(argc: i32, argv: **u8) -> i32 {
         GetClientRect(hwnd,&size);
         StretchDIBits(hdc,0,0,size.right,size.bottom,0,0,640,360,cast(s.pixels,*const u8),&bmi,0,13369376);
         if now-start>=0.6 {
-            snprintf(&title[0],256,"LaneCraft   /   Impact     |     %.0f FPS     |     T 100 TNT   /   G Mega   /   F Ignite   /   M Missile   /   H Meteor   /   V Audio [%d]   /   %d blasts",cast(frames,f64)/(now-start),select(audio.muted || audio.dev==0,0,1),s.total);
+            if s.night {
+                snprintf(&title[0],256,"LaneCraft   /   HANABI     |   %.0f FPS   |   P Auto [%d]   /   K Color   /   Space Rainbow   /   L Willow   /   J View   /   C Beach   /   N Day   /   V Audio [%d]",cast(frames,f64)/(now-start),cast(s.auto_show,i32),select(audio.muted || audio.dev==0,0,1));
+            } else {
+            snprintf(&title[0],256,"LaneCraft   /   N Night     |     %.0f FPS     |     T 100 TNT   /   G Mega   /   F Ignite   /   M Missile   /   H Meteor   /   V Audio [%d]   /   %d blasts",cast(frames,f64)/(now-start),select(audio.muted || audio.dev==0,0,1),s.total);
+            }
             SetWindowTextA(hwnd,&title[0]);
             frames=0; start=now;
         }
@@ -397,20 +448,10 @@ fn main(argc: i32, argv: **u8) -> i32 {
 
     ReleaseDC(hwnd, hdc);
     DestroyWindow(hwnd);
+    free(cast(s.shells,*u8));
     close_sound(&audio);
     free(cast(s.shots,*u8)); free(cast(s.bursts,*u8));
     free(s.lava); free(s.front); free(s.fuse);
     free(s.water); free(s.source); free(s.cells); free(s.shade); free(cast(s.pixels,*u8));
     return 0;
 }
-
-
-
-
-
-
-
-
-
-
-

@@ -12,9 +12,11 @@ extern "C" fn waveOutReset(dev:uptr) -> u32;
 extern "C" fn waveOutUnprepareHeader(dev:uptr,h:*Header,size:u32) -> u32;
 extern "C" fn waveOutClose(dev:uptr) -> u32;
 struct Audio {
+    whistle:f32, fizz:f32, tone:f32,
     dev:uptr, queue:*Header, slot:i32, seed:i32, bass:f32, crack:f32, low:f32, phase:f32, muted:bool,
 }
 fn open_sound(a:*Audio,live:bool) -> void {
+    a.whistle=0.0; a.fizz=0.0; a.tone=0.0;
     a.dev=0; a.bass=0.0; a.crack=0.0; a.low=0.0; a.phase=0.0; a.seed=317; a.slot=0; a.muted=false;
     if !live { return; }
     var fmt:Format=Format { kind:1,channels:1,rate:22050,bytes:44100,align_bytes:2,bits:16,extra:0 };
@@ -44,7 +46,17 @@ fn synth(a:*Audio,pcm:*i16) -> void {
         a.low+=0.047*(n-a.low);
         a.phase+=0.011+a.crack*0.024;
         if a.phase>6.283185 { a.phase-=6.283185; }
-        let v:f32=a.bass*(a.low*2.3+sinf(a.phase)*0.32)+a.crack*n*0.65;
+        var v:f32=a.bass*(a.low*2.3+sinf(a.phase)*0.32)+a.crack*n*0.65;
+        if a.whistle>0.001 {
+            a.tone+=0.37-a.whistle*0.19+0.008*n;
+            if a.tone>6.283185 { a.tone-=6.283185; }
+            v+=0.067*a.whistle*sinf(a.tone)+0.125*n*a.whistle;
+            a.whistle*=0.99989;
+        }
+        if a.fizz>0.001 {
+            if n>0.981 { v+=a.fizz*0.42; }
+            a.fizz*=0.99985;
+        }
         pcm[k]=cast(limit(v*15000.0,-26000.0,26000.0),i16);
         a.bass*=0.99981; a.crack*=0.9989;
         if a.bass<0.0001 { a.bass=0.0; }

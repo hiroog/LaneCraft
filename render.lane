@@ -63,7 +63,7 @@ fn trace(s:*Scene,dx:f32,dy:f32,dz:f32,pick:bool) -> i32 {
             let w:i32=cast((s.z+t*dz)*8.0,i32);
             let a:i32=select(face==1,w,u);
             let b:i32=select(face==2,w,v);
-            if i==s.target && ((a&7)==0 || (a&7)==7 || (b&7)==0 || (b&7)==7) { return 16773802; }
+            if !s.night && i==s.target && ((a&7)==0 || (a&7)==7 || (b&7)==0 || (b&7)==7) { return 16773802; }
             if m==1 && face!=2 && (v&7)<6 { m=6; }
             var k:i32=select(face==2,select(ay<0,256,134),select(face==1,select(ax>0,221,149),183));
             k-=noise(a*117+b*701+i*3)%27;
@@ -89,6 +89,11 @@ fn trace(s:*Scene,dx:f32,dy:f32,dz:f32,pick:bool) -> i32 {
                 if m==8 { col=blend(col,6281215,168); }
                 t=wet;
             }
+            if s.night {
+                if wet>=0.0 { return 33554432+blend(264743,col,30); }
+                if m!=9 { col=blend(592937,col,49); }
+                return col;
+            }
             return blend(col,12903918,cast(limit(t*t*0.014,0.0,202.0),i32));
         }
     }
@@ -98,8 +103,10 @@ fn trace(s:*Scene,dx:f32,dy:f32,dz:f32,pick:bool) -> i32 {
         let b:i32=cast((s.z+d*dz)*5.0,i32);
         var c:i32=blend(2475971,1210279,236);
         if noise(a+317*b)>247 { c=blend(c,13434874,95); }
+        if s.night { return 33554432+blend(264743,c,21); }
         return blend(c,12903918,cast(limit(d*d*0.014,0.0,246.0),i32));
     }
+    if s.night { return 16777216+stars(s,dx,dy,dz); }
     return sky(dx,dy,dz);
 }
 fn render_worker_run(s:*Scene) -> void {
@@ -147,8 +154,3 @@ fn hud(s:*Scene,selected:i32) -> void {
         d+=1;
     }
 }
-
-
-
-
-
