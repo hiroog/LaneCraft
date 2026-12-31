@@ -70,7 +70,7 @@ fn festival_step(s:*Scene,dt:f32) -> void {
     loop {
         if i>=24 { break; }
         let p:*Shell=&s.shells[i];
-        if p.age<4.0 {
+        if p.age<6.0 {
             let before:f32=p.age;
             p.age+=dt;
             if before<0.0 && p.age>=0.0 {
@@ -89,6 +89,19 @@ fn glow(s:*Scene,x:i32,y:i32,col:i32,k:i32) -> void {
     let i:i32=y*1920+x;
     let c:i32=cast(s.pixels[i],i32);
     if (c>>24)!=1 { return; }
+    if s.ultra {
+        let energy:*Radiance=&s.radiance[i];
+        let red:i32=((col>>16)*k)>>8;
+        let green:i32=(((col>>8)&255)*k)>>8;
+        let blue:i32=((col&255)*k)>>8;
+        if (red|green|blue)==0 { return; }
+        if (energy.r|energy.g|energy.b)==0 {
+            s.lit_list[s.lit_count]=i;
+            s.lit_count+=1;
+        }
+        energy.r+=red; energy.g+=green; energy.b+=blue;
+        return;
+    }
     let r:i32=((c>>16)&255)+(((col>>16)*k)>>8);
     let g:i32=((c>>8)&255)+((((col>>8)&255)*k)>>8);
     let b:i32=(c&255)+(((col&255)*k)>>8);
@@ -132,7 +145,8 @@ fn draw_shell(s:*Scene,p:*Shell) -> void {
     let rainbow:bool=p.kind==5;
     let life:f32=select(willow,3.25,select(rainbow,2.4,1.95));
     if t>=life { return; }
-    let count:i32=select(rainbow,245,select(willow,118,152));
+    var count:i32=select(rainbow,245,select(willow,118,152));
+    if s.ultra { count=select(rainbow,320,select(willow,144,184)); }
     var i:i32=0;
     loop {
         if i>=count { break; }
@@ -157,6 +171,11 @@ fn draw_shell(s:*Scene,p:*Shell) -> void {
             let k:i32=cast(fade*cast(select(j==0,cast(245,i32),147*(tail-j)/tail),f32),i32);
             if yy>10.0 && k>0 {
                 star_point(s,p.x+r*vx,yy,p.z+r*vz,col,k,j==0);
+                if s.ultra && j==0 && t>0.5 && noise(p.seed+i*533+cast(t*13.0,i32))>201 {
+                    let z:f32=p.z+r*vz;
+                    star_point(s,p.x+r*vx+0.14,yy-0.26,z,16771235,k/2,false);
+                    star_point(s,p.x+r*vx-0.13,yy-0.37,z,16774636,k/2,false);
+                }
             }
             j+=1;
         }
@@ -193,9 +212,27 @@ fn reflections(s:*Scene) -> void {
                     let u:i32=960+cast(cast(x-960,f32)/depth,i32)+ripple+(a%7)-3;
                     let b:i32=line+(a%11)-5;
                     if u>=0 && u<1920 && b>=0 && b<1080 && s.sp+cast(540-b,f32)/1125.0*s.cp>=0.0 {
-                        let c:i32=cast(s.pixels[b*1920+u],i32);
-                        if (c>>24)==1 {
-                            s.pixels[pos]=cast(blend(base,c,60+a/2),u32);
+                        var c:i32=cast(s.pixels[b*1920+u],i32);
+                        var bed:i32=base;
+                        if s.ultra && !s.reduced {
+                            let xx:i32=x+ripple+(a%9)-4;
+                            let yy:i32=y+(a%7)-3;
+                            if xx>=0 && xx<1920 && yy>=0 && yy<1080 {
+                                let j:i32=(yy/4)*480+xx/4;
+                                let rock:i32=s.mirror[j];
+                                if rock!=0 { c=lit(rock,s.lights[(rock>>24)-4]); }
+                                if s.floor_color[j]!=0 { bed=blend(base,s.floor_color[j],124); }
+                            }
+                        }
+                        if (c>>24)==1 || (s.ultra && (c>>24)==0) {
+                            var water:i32=blend(base,c,60+a/2);
+                            if s.ultra {
+                                let strength:i32=cast(limit(190.0+dy*165.0,72.0,186.0),i32);
+                                water=blend(bed,c,select((c>>24)==0,135,strength/2+a/2));
+                                let flicker:i32=noise(x/21+y*857+cast(s.clock*7.0,i32));
+                                if flicker>220 { water=blend(water,s.lights[6],(flicker-220)/2); }
+                            }
+                            s.pixels[pos]=cast(water,u32);
                         }
                     }
                 }

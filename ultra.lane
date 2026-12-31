@@ -1,0 +1,246 @@
+// Surface tags 4..9 encode -X,+X,-Y,+Y,-Z,+Z in the cached background.
+// The light palette changes every frame without retracing the island.
+fn rgb_clip(r:i32,g:i32,b:i32) -> i32 {
+    return (select(r>255,255,r)<<16)+(select(g>255,255,g)<<8)+select(b>255,255,b);
+}
+fn lit(c:i32,light:i32) -> i32 {
+    let r:i32=(c>>16)&255; let g:i32=(c>>8)&255; let b:i32=c&255;
+    return rgb_clip(r+(((light>>16)*(r+20))>>7),g+((((light>>8)&255)*(g+20))>>7),b+(((light&255)*(b+20))>>7));
+}
+fn occupied(s:*Scene,i:i32,delta:i32) -> i32 {
+    let j:i32=i+delta;
+    if j<0 || j>=1048576 { return 0; }
+    if (delta==1 && (i&127)==127) || (delta== -1 && (i&127)==0) { return 0; }
+    if (delta==128 && (i&16383)>=16256) || (delta== -128 && (i&16383)<128) { return 0; }
+    return select(s.cells[j]!=0,1,0);
+}
+fn occlusion(s:*Scene,i:i32,face:i32,a:i32,b:i32) -> i32 {
+    let da:i32=select(face==1,128,1);
+    let db:i32=select(face==2,128,16384);
+    let u:i32=a&7; let v:i32=b&7;
+    let h:i32=occupied(s,i,select(u<4,-da,da))*select(u<4,4-u,u-3);
+    let k:i32=occupied(s,i,select(v<4,-db,db))*select(v<4,4-v,v-3);
+    return (h+k)*13;
+}
+// Store maximum contribution from nearby hot voxels only when the grid changes.
+extern "C" fn memset(dst:*u8,value:i32,n:u64) -> *u8;
+fn heatmap(s:*Scene) -> void {
+    memset(s.heat,0,1048576);
+    var i:i32=16384;
+    loop {
+        if i>=(s.hot+1)*16384 { break; }
+        if s.lava[i]!=0 {
+            var n:i32=0;
+            loop {
+                if n>=729 { break; }
+                let x:i32=n%9-4; let z:i32=(n/9)%9-4; let y:i32=n/81-4;
+                let d:i32=x*x+y*y+z*z;
+                let j:i32=i+index3(x,y,z);
+                if d<17 && j>=0 && j<1048576 && (i&127)+x>=0 && (i&127)+x<128 && ((i/128)&127)+z>=0 && ((i/128)&127)+z<128 {
+                    let h:u8=cast(172/(d+1),u8);
+                    if s.heat[j]<h { s.heat[j]=h; }
+                }
+                n+=1;
+            }
+        }
+        i+=1;
+    }
+}
+fn flash(s:*Scene,n:i32) -> i32 {
+    var r:f32=0.0; var g:f32=0.0; var b:f32=0.0;
+    var i:i32=0;
+    loop {
+        if i>=24 { break; }
+        let p:*Shell=&s.shells[i];
+        if p.age>=0.0 && p.age<2.2 {
+            let t:f32=p.age;
+            let x:f32=p.x-s.x; let y:f32=p.y-s.y; let z:f32=p.z-s.z;
+            let d:f32=sqrt(x*x+y*y+z*z+1.0);
+            let axis:f32=select(n<2,x,select(n<4,y,z));
+            let facing:f32=select(n==6,0.8,limit(axis*select(n%2==0,-1.0,1.0)/d,0.0,1.0));
+            let energy:f32=(0.24+0.94*facing)*(1.0-t/2.2)*90.0/((1.0+t*2.8)*(d+12.0));
+            let col:i32=tint(p.kind);
+            r+=cast(col>>16,f32)*energy;
+            g+=cast((col>>8)&255,f32)*energy;
+            b+=cast(col&255,f32)*energy;
+        }
+        i+=1;
+    }
+    return rgb_clip(cast(r,i32),cast(g,i32),cast(b,i32));
+}
+// Smooth noise for the billows. Sample four scales once at startup.
+fn cloud_noise(x:i32,y:i32,d:i32) -> i32 {
+    let a:i32=x/d;
+    let b:i32=y/d;
+    let ax:i32=(a+1)%(256/d);
+    let by:i32=(b+1)%(256/d);
+    let u:i32=x%d; let v:i32=y%d;
+    return ((noise(a+b*257)*(d-u)+noise(ax+b*257)*u)*(d-v)+(noise(a+by*257)*(d-u)+noise(ax+by*257)*u)*v)/(d*d);
+}
+fn clouds(s:*Scene) -> void {
+    var i:i32=0;
+    loop {
+        if i>=65536 { break; }
+        let x:i32=i&255; let y:i32=i>>8;
+        let v:i32=(cloud_noise(x,y,32)*4+cloud_noise(x,y,16)*3+cloud_noise(x,y,8)*2+cloud_noise(x,y,4))/10;
+        s.cloud[i]=cast(v,u8);
+        i+=1;
+    }
+}
+fn smoke(s:*Scene) -> void {
+    memset(cast(s.mist,*u8),0,518400);
+    var i:i32=0;
+    loop {
+        if i>=7 { break; }
+        s.lights[i]=flash(s,i);
+        i+=1;
+    }
+    i=0;
+    loop {
+        if i>=24 { break; }
+        let p:*Shell=&s.shells[i];
+        let t:f32=p.age;
+        if t>=0.0 && t<6.0 {
+            let x:f32=p.x-s.x+1.5*t;
+            let y:f32=p.y-s.y+0.6*t;
+            let z:f32=p.z-s.z;
+            let f:f32=x*s.sy+z*s.cy;
+            let depth:f32=f*s.cp+y*s.sp;
+            if depth>2.0 {
+                let cx:i32=240+cast(281.25*(x*s.cy-z*s.sy)/depth,i32);
+                let cy:i32=135-cast(281.25*(y*s.cp-f*s.sp)/depth,i32);
+                let radius:i32=cast(limit((4.0+16.0*t/(1.0+t))*281.25/depth,2.0,140.0),i32);
+                let core:i32=cast(190.0/(1.0+5.5*t),i32);
+                let col:i32=blend(lit(5326437,s.lights[6]),tint(p.kind),core);
+                var b:i32= -radius;
+                loop {
+                    if b>radius { break; }
+                    var a:i32= -radius;
+                    loop {
+                        if a>radius { break; }
+                        let d:i32=radius*radius-a*a-b*b;
+                        if d>0 && cx+a>=0 && cx+a<480 && cy+b>=0 && cy+b<270 {
+                            let u:i32=(a*93/radius+p.seed+cast(t*4.0,i32))&255;
+                            let v:i32=(b*93/radius+p.seed/7+cast(t*6.0,i32))&255;
+                            let tex:i32=cast(s.cloud[v*256+u],i32);
+                            let amount:i32=cast(limit(cast(tex-72,f32)*(1.0-t/6.0)*1.17+cast(core,f32)*0.42,0.0,200.0),i32);
+                            let k:i32=amount*d/(radius*radius);
+                            let idx:i32=(cy+b)*480+cx+a;
+                            s.mist[idx]=blend(s.mist[idx],col,k);
+                        }
+                        a+=1;
+                    }
+                    b+=1;
+                }
+            }
+        }
+        i+=1;
+    }
+}
+fn illuminate(s:*Scene) -> void {
+    loop {
+        let y:i32=cast(atomic_add(&s.row,1,relaxed),i32);
+        if y>=1080 { break; }
+        var x:i32=0;
+        loop {
+            if x>=1920 { break; }
+            let i:i32=y*1920+x;
+            let base:i32=cast(s.pixels[i],i32);
+            let tag:i32=base>>24;
+            if tag>=4 && tag<=9 {
+                var c:i32=lit(base,s.lights[tag-4]);
+                if !s.reduced && x>0 && x<1919 && y>0 && y<1079 {
+                    let left:i32=cast(s.background[i-1],i32);
+                    let right:i32=cast(s.background[i+1],i32);
+                    let up:i32=cast(s.background[i-1920],i32);
+                    let down:i32=cast(s.background[i+1920],i32);
+                    if (left>>24)!=(right>>24) || (up>>24)!=(down>>24) {
+                        let edge:i32=blend(blend(left,right,128),blend(up,down,128),128);
+                        c=blend(c,edge,82);
+                    }
+                }
+                s.pixels[i]=cast(c,u32);
+            } else if tag==1 {
+                let j:i32=(y/4)*480+x/4;
+                let cloud:i32=s.mist[j];
+                if cloud!=0 && x<1916 && y<1076 {
+                    let fx:i32=(x&3)*64;
+                    let c:i32=blend(blend(cloud,s.mist[j+1],fx),blend(s.mist[j+480],s.mist[j+481],fx),(y&3)*64);
+                    let r:i32=((base>>16)&255)+(c>>16);
+                    let g:i32=((base>>8)&255)+((c>>8)&255);
+                    let b:i32=(base&255)+(c&255);
+                    s.pixels[i]=cast(16777216+rgb_clip(r,g,b),u32);
+                }
+            }
+            x+=1;
+        }
+    }
+}
+
+// One pair of secondary rays per 4x4 patch of ocean. Cache the geometry
+// while the view is still. Firework reflections are composited separately.
+fn ocean_rays(s:*Scene) -> void {
+    var eye:Scene=*s;
+    loop {
+        let row:i32=cast(atomic_add(&s.row,1,relaxed),i32);
+        if row>=270 { break; }
+        let y:i32=row*4+2;
+        let v:f32=cast(540-y,f32)/1125.0;
+        let dy:f32=s.sp+v*s.cp;
+        let f:f32=s.cp-v*s.sp;
+        var k:i32=0;
+        loop {
+            if k>=480 { break; }
+            let j:i32=row*480+k;
+            let x:i32=k*4+2;
+            s.mirror[j]=0;
+            s.floor_color[j]=0;
+            if dy< -0.001 && s.y>10.0 && (s.pixels[y*1920+x]>>24)==2 {
+                let t:f32=(10.0-s.y)/dy;
+                let u:f32=cast(x-960,f32)/1125.0;
+                let dx:f32=f*s.sy+u*s.cy;
+                let dz:f32=f*s.cy-u*s.sy;
+                eye.x=s.x+dx*t; eye.z=s.z+dz*t;
+                if eye.x>0.0 && eye.x<128.0 && eye.z>0.0 && eye.z<128.0 {
+                    let cell:i32=index3(cast(eye.x,i32),9,cast(eye.z,i32));
+                    if s.water[cell]==8 && s.cells[cell+16384]==0 {
+                        eye.y=10.001;
+                        let c:i32=trace(&eye,dx,-dy,dz,false);
+                        if (c>>24)>=4 && (c>>24)<=9 { s.mirror[j]=c; }
+                        eye.y=9.999;
+                        let inv:f32=0.75/sqrt(dx*dx+dy*dy+dz*dz);
+                        let rx:f32=dx*inv; let rz:f32=dz*inv;
+                        let ry:f32= -sqrt(1.0-rx*rx-rz*rz);
+                        let below:i32=trace(&eye,rx,ry,rz,false);
+                        if (below>>24)>=4 { s.floor_color[j]=blend(798065,below,138); }
+                        else { s.floor_color[j]=below&16777215; }
+                    }
+                }
+            }
+            k+=1;
+        }
+    }
+}
+
+// Sparse HDR buffer for overlapping sparks. Accumulate above display white,
+// then compress the highlights once, retaining the colour of the trails.
+fn shoulder(v:i32) -> i32 {
+    if v<=178 { return v; }
+    return 178+77*(v-178)/(v-101);
+}
+fn expose(s:*Scene) -> void {
+    var j:i32=0;
+    loop {
+        if j>=s.lit_count { break; }
+        let i:i32=s.lit_list[j];
+        let a:*Radiance=&s.radiance[i];
+        let c:i32=cast(s.pixels[i],i32);
+        let r:i32=shoulder(((c>>16)&255)+a.r);
+        let g:i32=shoulder(((c>>8)&255)+a.g);
+        let b:i32=shoulder((c&255)+a.b);
+        s.pixels[i]=cast(16777216+r*65536+g*256+b,u32);
+        a.r=0; a.g=0; a.b=0;
+        j+=1;
+    }
+    s.lit_count=0;
+}

@@ -5,7 +5,10 @@ extern "C" fn cosf(x:f32) -> f32;
 
 struct Shot { x:f32,y:f32,z:f32,time:f32,duration:f32,goal:i32,radius:i32, }
 struct Burst { x:f32,y:f32,z:f32,t:f32,power:f32, }
+struct Radiance { r:i32,g:i32,b:i32, }
 struct Scene {
+    radiance:*Radiance, lit_list:*i32, lit_count:i32,
+    mirror:*i32, floor_color:*i32, ultra:bool, heat:*u8, lights:*i32, cloud:*u8, mist:*i32,
     peaks:*i32, skyline:*f32, grid:*i32, check_rays:bool, wrong:u64,
     scaled:*u32, coords:*i32, units:i32,
     stars_by_row:*i32, halo:*i32, temp:*i32, adaptive:bool, bloom_on:bool, reduced:bool,
