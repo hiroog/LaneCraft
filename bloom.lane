@@ -1,24 +1,38 @@
-// Collect bright pixels into 4x4 tiles and blur in two separable passes.
-// These passes run after reflections, so light on the water blooms too.
+// Filter two 4x4 tiles at once. Packed red and blue have room for
+// four vertical samples before the scalar horizontal reduction.
 fn bright_tiles(s:*Scene,y:i32) -> void {
     var x:i32=0;
     loop {
         if x>=480 { break; }
-        var r:i32=0; var g:i32=0; var b:i32=0;
+        let zero:u32x8=splat(u32x8,0);
+        var rb:u32x8=zero;
+        var green:u32x8=zero;
+        var row:i32=0;
+        loop {
+            if row>=4 { break; }
+            let c:u32x8=load_unaligned(u32x8,&s.pixels[(y*4+row)*1920+x*4]);
+            let hot:mask8=((c&splat(u32x8,16711680))>splat(u32x8,7536640))
+                | ((c&splat(u32x8,65280))>splat(u32x8,29440))
+                | ((c&splat(u32x8,255))>splat(u32x8,140));
+            let lit:u32x8=select(hot,c,zero);
+            rb+=lit&splat(u32x8,16711935);
+            green+=lit&splat(u32x8,65280);
+            row+=1;
+        }
+        var a:[u32;8]; var b:[u32;8];
+        store_unaligned(&a[0],rb);
+        store_unaligned(&b[0],green);
         var k:i32=0;
         loop {
-            if k>=16 { break; }
-            let c:i32=cast(s.pixels[(y*4+k/4)*1920+x*4+k%4],i32);
-            let cr:i32=(c>>16)&255;
-            let cg:i32=(c>>8)&255;
-            let cb:i32=c&255;
-            if cr>115 || cg>115 || cb>140 {
-                r+=cr; g+=cg; b+=cb;
-            }
-            k+=1;
+            if k>=8 { break; }
+            let pair:u32=a[k]+a[k+1]+a[k+2]+a[k+3];
+            let r:i32=cast(pair>>16,i32);
+            let g:i32=cast((b[k]+b[k+1]+b[k+2]+b[k+3])>>8,i32);
+            let blue:i32=cast(pair&65535,i32);
+            s.halo[y*480+x+k/4]=(select(r>2040,255,r/8)<<16)+(select(g>2040,255,g/8)<<8)+select(blue>2040,255,blue/8);
+            k+=4;
         }
-        s.halo[y*480+x]=(select(r>2040,255,r/8)<<16)+(select(g>2040,255,g/8)<<8)+select(b>2040,255,b/8);
-        x+=1;
+        x+=2;
     }
 }
 fn blur(src:*i32,i:i32,stride:i32) -> i32 {
@@ -35,15 +49,20 @@ fn blur(src:*i32,i:i32,stride:i32) -> i32 {
 }
 fn add_halo(s:*Scene,y:i32) -> void {
     var x:i32=5;
+    var tl:i32=blur(s.temp,y*480+x,480);
+    var bl:i32=blur(s.temp,y*480+x+480,480);
     loop {
-        if x>=475 { break; }
+        if x>=474 { break; }
         let pos:i32=y*480+x;
-        let c:i32=blur(s.temp,pos,480);
-        if c!=0 {
+        let tr:i32=blur(s.temp,pos+1,480);
+        let br:i32=blur(s.temp,pos+481,480);
+        if (tl|bl|tr|br)!=0 {
             var j:i32=0;
             loop {
                 if j>=16 { break; }
-                let p:i32=(y*4+j/4)*1920+x*4+j%4;
+                let p:i32=(y*4+j/4+2)*1920+x*4+j%4+2;
+                let fx:i32=32+(j%4)*64;
+                let c:i32=blend(blend(tl,tr,fx),blend(bl,br,fx),32+(j/4)*64);
                 let base:i32=cast(s.pixels[p],i32);
                 let r:i32=((base>>16)&255)+(c>>16);
                 let g:i32=((base>>8)&255)+((c>>8)&255);
@@ -53,6 +72,7 @@ fn add_halo(s:*Scene,y:i32) -> void {
                 j+=1;
             }
         }
+        tl=tr; bl=br;
         x+=1;
     }
 }
@@ -69,6 +89,6 @@ fn bloom_work(s:*Scene) -> void {
                 s.temp[i]=blur(s.halo,i,1);
                 x+=1;
             }
-        } else if y>=5 && y<265 { add_halo(s,y); }
+        } else if y>=5 && y<264 { add_halo(s,y); }
     }
 }

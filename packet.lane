@@ -1,0 +1,156 @@
+// Padded grid: the one-cell border ends rays without per-axis bounds checks.
+// 0 air, 1 full water, 2 partial liquid (scalar path), 3+index solid.
+const RAY_OFFSETS:[f32;8]=[0.0,1.0,2.0,3.0,4.0,5.0,6.0,7.0];
+fn prepare_grid(s:*Scene) -> void {
+    loop {
+        let z:i32=cast(atomic_add(&s.row,1,relaxed),i32);
+        if z>=128 { break; }
+        var y:i32=0;
+        loop {
+            if y>=64 { break; }
+            var x:i32=0;
+            loop {
+                if x>=128 { break; }
+                let i:i32=index3(x,y,z);
+                var code:i32=0;
+                if s.cells[i]!=0 || s.lava[i]!=0 { code=i+3; }
+                if s.water[i]!=0 || s.cells[i]==8 {
+                    code=select(s.water[i]==8 && code==0,1,2);
+                }
+                if code!=0 || y==0 { s.peaks[x+128*z]=y+1; }
+                s.grid[17031+x+130*z+16900*y]=code;
+                x+=1;
+            }
+            y+=1;
+        }
+    }
+}
+// Conservative horizon: each column contributes its highest possible
+// elevation to every azimuth bin touched by its footprint. Near columns
+// straddling the camera plane are deliberately overestimated.
+fn horizon(s:*Scene) -> void {
+    var b:i32=0;
+    loop { if b>=256 { break; } s.skyline[b]=0.0; b+=1; }
+    let radius:f32=0.501*(select(s.cy<0.0,-s.cy,s.cy)+select(s.sy<0.0,-s.sy,s.sy));
+    var i:i32=0;
+    loop {
+        if i>=16384 { break; }
+        let height:f32=cast(s.peaks[i],f32)-s.y+0.001;
+        if height>0.0 {
+            let x:f32=cast(i%128,f32)+0.5-s.x;
+            let z:f32=cast(i/128,f32)+0.5-s.z;
+            let dist:f32=x*s.sy+z*s.cy;
+            let side:f32=x*s.cy-z*s.sy;
+            let far:f32=dist+radius;
+            if far>0.0 && side+radius>= -2.0*far && side-radius<=2.0*far {
+                let near:f32=limit(dist-radius,0.000001,200.0);
+                let a:f32=(side-radius)/select(side<radius,near,far);
+                let c:f32=(side+radius)/select(side> -radius,near,far);
+                let h:f32=height/near;
+                b=cast(limit(127.0+64.0*a,0.0,255.0),i32);
+                let stop:i32=cast(limit(129.0+64.0*c,0.0,255.0),i32);
+                loop {
+                    if b>stop { break; }
+                    if h>s.skyline[b] { s.skyline[b]=h; }
+                    b+=1;
+                }
+            }
+        }
+        i+=1;
+    }
+}
+@inline(always)
+fn clear_sky(s:*Scene,x:i32,f:f32,dy:f32) -> bool {
+    if dy<=0.0 || f<0.5 { return false; }
+    let a:i32=cast(128.0+cast(x-960,f32)*64.0/(1125.0*f),i32);
+    let b:i32=cast(128.0+cast(x-953,f32)*64.0/(1125.0*f),i32);
+    return dy>f*s.skyline[a] && dy>f*s.skyline[b];
+}
+fn packet(s:*Scene,x0:i32,v:f32,f:f32,out:*u32) -> void {
+    let u:f32x8=(splat(f32x8,cast(x0-960,f32))+load_unaligned(f32x8,&RAY_OFFSETS[0]))/splat(f32x8,1125.0);
+    let dx:f32x8=splat(f32x8,f*s.sy)+u*splat(f32x8,s.cy);
+    let dz:f32x8=splat(f32x8,f*s.cy)-u*splat(f32x8,s.sy);
+    let dy:f32=s.sp+v*s.cp;
+    let zero:f32x8=splat(f32x8,0.0);
+    let one:f32x8=splat(f32x8,1.0);
+    let iz:i32x8=splat(i32x8,0);
+    let eps:f32x8=splat(f32x8,0.000001);
+    let x:i32=cast(s.x,i32);
+    let y:i32=cast(s.y,i32);
+    let z:i32=cast(s.z,i32);
+    let ax:f32x8=select(dx<zero,zero-one,one);
+    let az:f32x8=select(dz<zero,zero-one,one);
+    let ay:i32=select(dy<0.0,-1,1);
+    let sx:i32x8=select(dx<zero,splat(i32x8,-1),splat(i32x8,1));
+    let sz:i32x8=select(dz<zero,splat(i32x8,-130),splat(i32x8,130));
+    let sy:i32x8=splat(i32x8,16900*ay);
+    let rx:f32x8=one/select(dx*ax<eps,eps,dx*ax);
+    let rz:f32x8=one/select(dz*az<eps,eps,dz*az);
+    let ry:f32=1.0/limit(dy*cast(ay,f32),0.000001,10.0);
+    var tx:f32x8=(splat(f32x8,0.5)+splat(f32x8,cast(x,f32)+0.5-s.x)*ax)*rx;
+    var tz:f32x8=(splat(f32x8,0.5)+splat(f32x8,cast(z,f32)+0.5-s.z)*az)*rz;
+    var ty:f32x8=splat(f32x8,(0.5+(cast(y,f32)+0.5-s.y)*cast(ay,f32))*ry);
+    var pos:i32x8=splat(i32x8,17031+x+130*z+16900*y);
+    var wet:f32x8=zero-one;
+    var wetwall:i32x8=iz;
+    var when:f32x8=zero;
+    var last:i32x8=iz;
+    var hits:i32x8=iz;
+    let all8:mask8=iz==iz;
+    loop {
+        let mx:mask8=(tx<ty)&(tx<tz);
+        let my:mask8=ty<tz;
+        let step:i32x8=select(mx,sx,select(my,sy,sz));
+        let t:f32x8=select(mx,tx,select(my,ty,tz));
+        pos=pos+step;
+        tx=select(mx,tx+rx,tx);
+        ty=select(mx,ty,select(my,ty+splat(f32x8,ry),ty));
+        tz=select(mx|my,tz,tz+rz);
+        let m:i32x8=gather(i32x8,s.grid,pos,all8,iz);
+        if any(m!=iz) {
+            let water:mask8=m==splat(i32x8,1);
+            let hit:mask8=(m!=iz)&(!water);
+            let enter:mask8=water&(wet<zero)&(hits==iz);
+            wetwall=select(enter&(mx|(!my)),splat(i32x8,1),wetwall);
+            wet=select(enter,t,wet);
+            let fresh:mask8=hit&(hits==iz);
+            hits=select(fresh,m,hits);
+            when=select(fresh,t,when);
+            last=select(fresh,step,last);
+            if all(hits!=iz) { break; }
+            // Park completed lanes in the interior for safe subsequent gathers.
+            pos=select(hits!=iz,splat(i32x8,17031),pos);
+        }
+    }
+    var wall:[i32;8]; store_unaligned(&wall[0],wetwall);
+    var ids:[i32;8]; var steps:[i32;8]; var times:[f32;8]; var liquids:[f32;8];
+    var xs:[f32;8]; var zs:[f32;8];
+    store_unaligned(&ids[0],hits); store_unaligned(&steps[0],last);
+    store_unaligned(&times[0],when); store_unaligned(&liquids[0],wet);
+    store_unaligned(&xs[0],dx); store_unaligned(&zs[0],dz);
+    var j:i32=0;
+    loop {
+        if j>=8 { break; }
+        let id:i32=ids[j];
+        let a:f32=xs[j]; let b:f32=zs[j];
+        var color:i32=0;
+        if id<0 { color=miss(s,a,dy,b); }
+        else if id==2 { color=trace(s,a,dy,b,false); }
+        else {
+            let i:i32=id-3;
+            let step:i32=steps[j];
+            let face:i32=select(step==1 || step== -1,1,select(step==130 || step== -130,3,2));
+            let dir:i32=select(step>0,1,-1);
+            let before:i32=i-dir*select(face==1,1,select(face==2,16384,128));
+            let mat:i32=select(s.lava[i]!=0,9,cast(s.cells[i],i32));
+            var foam:i32=0;
+            if liquids[j]>=0.0 {
+                foam=noise(cast((s.x+liquids[j]*a)*2.0,i32)+cast((s.z+liquids[j]*b)*6.0,i32)*347+s.tick/4);
+                if wall[j]!=0 { foam=select(foam>180,253,90); }
+            }
+            color=shade_hit(s,a,dy,b,times[j],face,i,before,mat,liquids[j],foam);
+        }
+        out[j]=cast(color,u32);
+        j+=1;
+    }
+}
