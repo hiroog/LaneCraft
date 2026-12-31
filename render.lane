@@ -117,6 +117,7 @@ fn twinkle(s:*Scene,idx:u64) -> void {
     s.pixels[idx]=cast(16777216+blend(cast(s.pixels[idx],i32),14741247,amount),u32);
 }
 fn render_worker_run(s:*Scene) -> void {
+    if s.mode==6 { scale_rows(s); return; }
     if s.mode>=3 { bloom_work(s); return; }
     if s.mode==2 { reflections(s); return; }
     loop {

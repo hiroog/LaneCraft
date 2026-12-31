@@ -1,0 +1,41 @@
+// Center-aligned bilinear resampling. Present at 1:1 to avoid GDI's
+// default bitwise AND operation when discarding pixels on shrink.
+fn prepare_scale(s:*Scene,unit:i32) -> void {
+    s.mode=6;
+    if s.units==unit { return; }
+    s.units=unit;
+    var i:i32=0;
+    loop {
+        if i>=unit*16 { break; }
+        // Both axes use the same 120 / unit ratio. 8 fractional bits.
+        s.coords[i]=((2*i+1)*120*128+unit/2)/unit-128;
+        i+=1;
+    }
+}
+@inline(always)
+fn mix_rgb(a:u32,b:u32,f:u32) -> u32 {
+    let g:u32=256-f;
+    let rb:u32=(a&16711935)*g+(b&16711935)*f+8388736;
+    let green:u32=(a&65280)*g+(b&65280)*f+32768;
+    return ((rb>>8)&16711935)|((green>>8)&65280);
+}
+fn scale_rows(s:*Scene) -> void {
+    let w:i32=s.units*16;
+    loop {
+        let y:i32=cast(atomic_add(&s.row,1,relaxed),i32);
+        if y>=s.units*9 { break; }
+        let row:i32=(s.coords[y]>>8)*1920;
+        let fy:u32=cast(s.coords[y]&255,u32);
+        var x:i32=0;
+        loop {
+            if x>=w { break; }
+            let u:i32=s.coords[x];
+            let i:i32=row+(u>>8);
+            let fx:u32=cast(u&255,u32);
+            let a:u32=mix_rgb(s.pixels[i],s.pixels[i+1],fx);
+            let b:u32=mix_rgb(s.pixels[i+1920],s.pixels[i+1921],fx);
+            s.scaled[y*w+x]=mix_rgb(a,b,fy);
+            x+=1;
+        }
+    }
+}

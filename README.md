@@ -15,6 +15,8 @@
 
 ## フルHD表示
 
+ウィンドウがフルHDより小さい場合、CPUでバイリニア補間してから等倍で転送します。--festival では3種類の縮小サイズで黒点の再発を検査します。
+
 出力バッファは 1920×1080。ウィンドウの大きさに合わせて16対9で表示します。
 
 | キー | 機能 |
@@ -34,8 +36,8 @@ Windows 用の一人称ボクセルサンドボックス。隣のフォルダに
 
 ```powershell
 $env:PYTHONUTF8=1
-..\lane\bin\lane.cmd build main.lane -l user32 -l gdi32 -l winmm -o LaneCraft-FHD.exe
-.\LaneCraft-FHD.exe
+..\lane\bin\lane.cmd build main.lane -l user32 -l gdi32 -l winmm -o LaneCraft-HQ.exe
+.\LaneCraft-HQ.exe
 ```
 
 左ドラッグまたは矢印で視点を動かし、WASD で水平移動、E で上昇、Q で下降。Shift で加速します。中央の照準に合わせて左クリックで破壊、右クリックで設置。1〜7 で草、石、砂、木、葉、土、雪を選びます。C は昼の浜辺、R は島の展望地点へ移動します。Esc で終了すると編集内容は消えます。
